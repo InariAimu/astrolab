@@ -1,0 +1,32 @@
+[package]
+name = "astrolab"
+version = "0.1.0"
+edition = "2021"
+default-run = "AstroLab"
+
+[[bin]]
+name = "AstroLab"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+tauri = { version = "2", features = ["custom-protocol", "protocol-asset"] }
+tauri-plugin-dialog = "2"
+rusqlite = { version = "0.40.2", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+astrolab-sync = { path = "../sync" }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+tokio = {version = "1", features = ["rt-multi-thread","macros"]}
+base64 = "0.22"
+chrono = "0.4"
+keyring = {version = "3", features = ["windows-native"]}
+tempfile = "3"
+anyhow = "1"
+image = {version="0.25",default-features=false,features=["png"]}
+
+[dev-dependencies]
+astrolab-sync = {path="../sync",features=["server"]}
+axum = "0.8"
