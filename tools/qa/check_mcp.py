@@ -4,6 +4,7 @@ from contextlib import closing
 import hashlib
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -28,6 +29,46 @@ def done(proc):
     proc.stdin.close()
     assert proc.wait(timeout=5)==0
 
+def check_capture_writes(proc, c):
+    def flag(k, value):
+        c.execute('INSERT OR REPLACE INTO local VALUES(?,?)', (k, json.dumps(value)))
+        c.commit()
+    flag('mcp', True)
+    flag('mcpWrite', False)
+    original = list(c.execute("SELECT key,body FROM entities WHERE key LIKE 'works/%' ORDER BY key"))
+    before = call(proc,'list_observations',target='M42')['structuredContent']['items']
+    assert len({r['observationId'] for r in before}) == len(before) == 3
+    ident = before[0]['observationId']
+    def patch(**fields):
+        return call(proc,'update_observation',id=ident,changes=fields)
+    assert patch(gain=20)['isError']
+    assert call(proc,'save_device',id='qa',changes={'name':'Test'})['isError']
+    flag('mcpWrite', True)
+    assert call(proc,'save_device',id='qa',changes={'name':'Test','description':'one\\ntwo','apertureMm':50})['structuredContent']['active']
+    assert call(proc,'save_device',id='qa',changes={'sensor':'test sensor'})['structuredContent']['description']=='one\\ntwo'
+    assert any(d['id']=='qa' for d in call(proc,'list_devices')['structuredContent']['items'])
+    ok=patch(deviceId='qa',ambientC=-4.25,sensorC=0,humidity=65,gain=100,note='test')['structuredContent']
+    assert ok['ambientC']==-4.25 and ok['sensorC']==0
+    assert patch(humidity=None)['structuredContent']['ambientC']==-4.25
+    assert call(proc,'list_observations',deviceId='qa')['structuredContent']['total']==1
+    for bad in [{'deviceId':'missing'},{'humidity':101},{'gain':-1},{'sensorC':-274},{'ambientC':'hot'},
+                {'path':'a.png'},{'id':'other'},{'seconds':2},{'mcpWrite':True},{'note':'a'*3001},{}]:
+        assert patch(**bad)['isError'],bad
+    assert call(proc,'save_device',id='qa',changes={'active':False})['isError']
+    assert call(proc,'update_observation',id='missing',changes={'gain':3})['isError']
+    after = call(proc,'list_observations',target='M42')['structuredContent']['items']
+    assert 'humidity' not in after[0]['capture'] and after[0]['capture']['gain']==100
+    assert after[1:]==before[1:]
+    assert list(c.execute("SELECT key,body FROM entities WHERE key LIKE 'works/%' ORDER BY key"))==original
+    assert c.execute("SELECT ambient_c,device_name FROM capture_details WHERE capture_id=?",(ident,)).fetchone()==(-4.25,'Test')
+    flag('mcp', False)
+    assert patch(note='blocked')['isError']
+    assert call(proc,'list_devices')['isError']
+    flag('mcp', True)
+    flag('mcpWrite', False)
+    assert patch(note='blocked')['isError']
+    print('Capture writes, readback, nulls, isolation, validation and permission changes OK')
+
 def main():
     kit=Path(sys.argv[1]).resolve()
     src=Path(sys.argv[2]).resolve()
@@ -37,7 +78,9 @@ def main():
     assert request(proc,'initialize',{'protocolVersion':'2025-11-25'})['result']['serverInfo']['name']=='astrolab'
     assert request(proc,'server/discover')['result']['resultType']=='complete'
     tools=request(proc,'tools/list')['result']['tools']
-    assert len(tools)==6 and all(t['annotations']['readOnlyHint'] for t in tools)
+    assert len(tools)==9
+    assert {t['name'] for t in tools if not t['annotations']['readOnlyHint']} == {'save_device', 'update_observation'}
+    assert any(t['name']=='list_devices' for t in tools)
     assert request(proc,'tools/call',{'name':'submit_generation_batch'})['error']['code']==-32602
     stats=call(proc,'library_stats')['structuredContent']
     assert stats==dict(frames=3910,grids=8,images=21,patches=4,seconds=39100,sessions=26,works=16)
@@ -74,21 +117,25 @@ def main():
     with tempfile.TemporaryDirectory(prefix='qa-',dir=Path(__file__).resolve().parents[2]/'.build') as temp:
         root=Path(temp)
         env['ASTROLAB_DATA_DIR']=temp
-        for n in (16,0):
-            r=subprocess.run([kit/'astro.exe','import',src],env=env,check=True,stdout=subprocess.PIPE)
-            assert json.loads(r.stdout)['added']==n
+        (root/'assets').mkdir()
         with closing(sqlite3.connect(root/'astrolab.sqlite3')) as c:
-            c.execute("INSERT INTO local VALUES('thumbnails','true')")
+            with closing(sqlite3.connect((kit/'data/astrolab.sqlite3').as_uri()+'?mode=ro',uri=True)) as source:
+                source.backup(c)
+            # The isolated thumbnail test needs just the verified M42 photo.
+            rel = 'assets/' + hashlib.sha256((src/'images/M42.png').read_bytes()).hexdigest() + '.png'
+            shutil.copyfile(kit/'data'/rel,root/rel)
+            c.execute("INSERT OR REPLACE INTO local VALUES('thumbnails','true')")
             c.commit()
             proc=session(exe,env)
+            check_capture_writes(proc,c)
             image=call(proc,'get_thumbnail',id='M42')['content'][1]
             b=base64.b64decode(image['data'])
             assert b[:4]==b'\x89PNG' and max(int.from_bytes(b[i:i+4],'big') for i in (16,20))==384
-            c.execute("INSERT INTO local VALUES('mcp','false')")
+            c.execute("INSERT OR REPLACE INTO local VALUES('mcp','false')")
             c.commit()
             assert call(proc,'library_stats')['isError']
             done(proc)
-        print('Idempotent import, thumbnail opt-in and read gate OK')
+        print('Thumbnail opt-in and read gate OK')
 
 if __name__=="__main__":
     main()

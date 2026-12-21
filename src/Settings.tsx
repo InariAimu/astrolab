@@ -1,17 +1,31 @@
 import { useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { Cloud, Copy, Database, RefreshCw, Terminal } from 'lucide-react';
+import { Copy, Database, Terminal } from 'lucide-react';
 import { Library, persist } from './data';
+import { SyncSettings, type GallerySync } from './Sync';
 
 type Props = { db: Library; refresh: () => Promise<void>; report: (e: unknown) => void; mode: string };
-export default function Settings({ db, refresh, report, mode }: Props) {
+export function McpStatus({ db, refresh, report, open }: Omit<Props,'mode'> & { open: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const enabled = db.prefs.mcp !== false;
+  const state = !enabled ? '关闭' : db.prefs.mcpWrite ? '读写' : '只读';
+  return <div className="titlebar-mcp">
+    <button className="mcp-indicator" title="打开 Agent 访问设置" onClick={open}>
+      <span className={'mcp-dot' + (enabled ? ' listening' : '')} />MCP {state}
+    </button>
+    <button className="mcp-switch" role="switch" aria-label="本机 MCP" aria-checked={enabled}
+      title={enabled ? '关闭本机 MCP' : '开启本机 MCP'} disabled={busy}
+      onClick={() => {
+        setBusy(true);
+        void persist('mcp', !enabled).then(refresh).catch(report).finally(() => setBusy(false));
+      }} />
+  </div>;
+}
+
+export default function Settings({ db, refresh, report, mode, sync }: Props & { sync: GallerySync }) {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState('');
   const [diff, setDiff] = useState<{ key: string; local: unknown; remote: unknown }>();
-  const [url, setUrl] = useState(db.sync.last?.url || '');
-  const [device, setDevice] = useState(db.sync.last?.device || '');
-  const [token, setToken] = useState('');
-  const [remember, setRemember] = useState(false);
   async function run(fn: () => Promise<string>) {
     setBusy(true);
     setResult('');
@@ -78,8 +92,14 @@ export default function Settings({ db, refresh, report, mode }: Props) {
                   checked={db.prefs.mcp !== false}
                   onChange={(e) => change('mcp', e.target.checked)}
                 />{' '}
-                允许本机 Agent 只读查询图库、观测、备注和计划
+                允许本机 Agent 查询图库、拍摄设备、观测、备注和计划
               </label>
+              <label>
+                <input type="checkbox" disabled={db.prefs.mcp === false} checked={db.prefs.mcpWrite === true}
+                  onChange={(e) => change('mcpWrite', e.target.checked)} />{' '}
+                允许写入拍摄设备和观测参数
+              </label>
+              <span className="mcp-help">可创建设备、修改设备信息，或为已有观测补录设备、温度、湿度、增益及备注。不会覆盖图片、解算和曝光统计。此权限仅保存在本机。</span>
               <label>
                 <input
                   type="checkbox"
@@ -108,83 +128,23 @@ export default function Settings({ db, refresh, report, mode }: Props) {
               </button>
               <p>移动便携目录后，请重新复制新路径。此处的开关仅控制 AstroLab MCP 工具。</p>
               <code>
-                library_stats · search_works · get_work · list_observations · list_plans · get_thumbnail
+                library_stats · search_works · get_work · list_observations · list_plans · get_thumbnail · list_devices
+              </code>
+              <h2>写入拍摄参数</h2>
+              <p>先用 list_devices 获取设备编号，或使用 save_device 添加设备。再用 list_observations 查询拍摄时段，取 observationId 作为 update_observation 的 id。仅填写要更新的字段。</p>
+              <code>
+                {JSON.stringify({ id: '观测时段的 observationId', changes: { deviceId: 'seestar-s50', ambientC: 8.5, humidity: 65 } }, null, 2)}
               </code>
             </>
           )}
           {mode === 'sync' && (
             <>
-              <h2>
-                <Cloud /> 自托管 AstroLab Sync
-              </h2>
-              <p>
-                仅点击下方按钮才连接服务。将双向传输全部入库
-                PNG、观测与解算数据、收藏、备注和补拍计划。机位、界面设置和密钥留在本机。请勿填写 GPT Image
-                Studio 服务地址。
-              </p>
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void run(async () => {
-                    const r = await invoke<{ uploaded: number; downloaded: number; conflicts: number }>(
-                      'sync_now',
-                      { url, device, token, remember },
-                    );
-                    setToken('');
-                    return (
-                      '上传 ' + r.uploaded + ' 张 · 下载 ' + r.downloaded + ' 张 · ' + r.conflicts + ' 项冲突'
-                    );
-                  });
-                }}
-              >
-                <label>
-                  服务地址
-                  <input
-                    type="url"
-                    required
-                    placeholder="https://sync.example.com/astrolab"
-                    value={url}
-                    onChange={(e) => setUrl(e.target.value)}
-                  />
-                </label>
-                <label>
-                  设备 ID
-                  <input
-                    required
-                    placeholder="设备令牌对应的唯一名称"
-                    value={device}
-                    onChange={(e) => setDevice(e.target.value)}
-                  />
-                </label>
-                <label>
-                  设备令牌
-                  <input
-                    type="password"
-                    autoComplete="off"
-                    placeholder="留空时尝试读取系统凭据"
-                    value={token}
-                    onChange={(e) => setToken(e.target.value)}
-                  />
-                </label>
-                <label>
-                  <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />{' '}
-                  同步成功后记入 Windows 凭据管理器
-                </label>
-                <div className="bar">
-                  <button disabled={busy || !url || !device} className="button primary">
-                    <RefreshCw />
-                    {busy ? '同步中…' : '立即同步'}
-                  </button>
-                  <small>
-                    {db.sync.pending} 条待同步 · {db.sync.conflicts.length} 项冲突
-                  </small>
-                </div>
-              </form>
-              {db.sync.last && <p>上次同步 {new Date(db.sync.last.time).toLocaleString()}</p>}
+              <SyncSettings sync={sync} view={db.sync} />
               {db.sync.conflicts.map((k) => (
                 <button
                   key={k}
                   className="button secondary"
+                  disabled={sync.busy || busy}
                   onClick={() =>
                     invoke<{ local: unknown; remote: unknown }>('compare_conflict', { key: k })
                       .then((d) => setDiff({ ...d, key: k }))
@@ -203,7 +163,7 @@ export default function Settings({ db, refresh, report, mode }: Props) {
                         <pre>{JSON.stringify(d, null, 2)}</pre>
                         <button
                           className="button secondary"
-                          disabled={busy}
+                          disabled={busy || sync.busy || !db.sync.conflicts.includes(diff.key)}
                           onClick={() =>
                             run(async () => {
                               await invoke('resolve_conflict', { key: diff.key, remote: !!i });

@@ -2,6 +2,8 @@
 
 可选的单用户、多设备同步服务。桌面端独立可用，默认无服务地址和定时任务。此服务沿用 Studio Sync v2 的修订号、文件校验、增量游标和三方合并。它使用独立的 astrolab-sync 服务标识和天文数据模型。请使用新的服务目录、域名路径与设备令牌，不要接入 GPT Image Studio 的服务或数据库。
 
+本版使用 AstroLab Sync 协议 3。使用设备或拍摄参数前需一起更新服务端和所有客户端。旧服务的资料目录与令牌可继续使用，升级前先备份。设备按 devices/{id} 同步，观测参数按 captures/{id} 同步。设备说明、拍摄备注会传输，默认设备与 MCP 权限仅留在本机。停用设备保留历史关联。
+
 ## 在 Windows 上自托管
 
 将服务程序和本说明单独放在服务器上的可写目录。服务器无需安装桌面端。以下 PowerShell 示例在当前进程中设置路径，默认只监听回环地址。为每台电脑准备独立令牌。示例需要 Python 3 生成初始配置，运行服务本身无需 Python。首次创建用独占写入，已有配置不会被覆盖。请在私密终端保存打印的设备令牌。
@@ -16,11 +18,37 @@ $env:ASTROLAB_SYNC_BIND = '127.0.0.1:8091'
 
 在同机访问 http://127.0.0.1:8091/health 可以查看服务标识和协议号。远程使用时，在已有 HTTPS 反向代理后指向该端口，保留 Authorization 请求头、GET、HEAD、PUT、POST 及原路径，允许最大 128 MiB 文件。客户端不跟随重定向。HTTP 明文仅建议用于本机验证。令牌文件是设备 ID 到 SHA-256 的映射，服务每次请求读取该文件。每个有效设备都可以访问同一用户的整套图库。
 
-Linux 构建可在项目根运行 `cargo build --locked -p astrolab-sync --release --features server --bin astrolab-sync-server`。使用同名环境变量启动生成的程序。当前交付的可执行文件仅适用于 Windows x64。
+Linux 构建可在项目根运行 `cargo build --locked -p astrolab-sync --release --features server --bin astrolab-sync-server`。使用同名环境变量启动生成的程序。Windows 构建的 EXE 不能放进 Linux 容器。
+
+## Docker 和 Nginx
+
+从工作区根目录构建静态 Linux 服务端。下面命令适用于 Linux x86_64 主机，需要安装 musl 工具链及 Rust 目标。构建上下文只放二进制和 Dockerfile，避免将数据与凭据发给镜像构建器。
+
+```sh
+rustup target add x86_64-unknown-linux-musl
+cargo build --release --locked -p astrolab-sync --features server --bin astrolab-sync-server --target x86_64-unknown-linux-musl
+mkdir -p output/astrolab-sync/build
+cp sync/Dockerfile target/x86_64-unknown-linux-musl/release/astrolab-sync-server output/astrolab-sync/build/
+cp sync/compose.yaml output/astrolab-sync/
+cd output/astrolab-sync
+docker build --network=none -t astrolab-sync:0.1.0-p3 build
+```
+
+部署目录中准备权限受限的 data、secrets、backups，按上文生成 secrets/devices.json。仅服务用户可写 data，secrets 以只读方式挂载。在 .env 中按主机调整 SYNC_UID、SYNC_GID、SYNC_PORT 和 PROXY_NETWORK。先让 Nginx 加入同一现有 Docker 网络。执行 `docker compose config --quiet` 及 `docker compose up -d`。默认只绑定宿主机回环地址的 18091 端口。
+
+将 [nginx-location.conf](nginx-location.conf) 加入对应的 HTTPS server 块，在既有回退路由前插入。备份原配置，运行 nginx -t 成功后热重载。检查 /astrolab/health 返回 astrolab-sync 和协议 3，未授权 /astrolab/v1/changes?after=0 应返回 401。保留原同步实例和数据卷，升级时切勿删除数据目录。
 
 ## 客户端
 
-在多设备同步页填写地址、对应设备 ID 和原始令牌，确认范围后手动同步。可选择将令牌记入 Windows 凭据管理器。新设备可从空库接收图片、观测、解算、补拍建议、已选计划和收藏备注。机位、界面偏好、MCP 开关和令牌仅留本机。不要在备注输入不希望同步的内容。
+在多设备同步页填写地址、对应设备 ID 和原始令牌，或导入单独签发给本机的 UTF-8 JSON。点击保存设置将令牌记入 Windows 凭据管理器。首次点击立即同步。enabled 为 true 时桌面端每 300 秒同步，发生冲突时自动暂停。可从标题栏查看进度及手动同步。
+
+```json
+{"config":{"url":"https://sync.example.com/astrolab","deviceId":"pc-second","enabled":true},"token":"<替换为设备专属随机令牌>"}
+```
+
+命令行 `astro.exe sync` 从标准输入读取相同 JSON 并同步一次，令牌留空时读取系统凭据。指定 `--remember` 则在成功后保存连接。请勿在命令行参数、日志或 Git 中记录令牌。
+
+新设备可从空库接收图片、观测、解算、补拍建议、已选计划和收藏备注。机位、界面偏好、MCP 开关和令牌仅留本机。不要在备注输入不希望同步的内容。
 
 两端均离线修改同一条记录时，冲突暂存到本地。对比后选择保留本机或采用服务端，保留本机时再同步一次。一个图组连同其版本、覆盖和时段作为一条记录，收藏备注按图片拆分，计划按整张清单同步。此版本不做同步删除，无后台常驻客户端，不同步 NAS 原片。每次最多 10,000 条变更或 31 MiB 变更元数据，单张 PNG 上限 128 MiB。
 

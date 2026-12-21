@@ -4,8 +4,6 @@
   --accent-base:#f97316; --accent-soft:color-mix(in srgb,var(--accent-base) 10%,transparent);
   --titlebar-height:42px; --font-size-min:12px; --font-size-med:14px;
   --checker-light:#626262; --checker-dark:#414141;
-  --bg:#1c1c1e; --sidebar:#161618; --subtle:#26262a; --selected:#323238; --canvas:#252527; --card:#222225;
-  --line:#35353c; --line-strong:#4a4a52; --text:#e4e4e7; --text-2:#aeafb7; --text-3:#9797a2;
   --accent-text:color-mix(in srgb,var(--accent-base) 65%,#ffffff); --action:color-mix(in srgb,var(--accent-base) 69%,#502405); --action-on:#ffffff;
   --success:#6abe94; --danger:#ef9696; --danger-soft:#462b2b; --overlay:#08080bb3; --shadow:0 12px 60px #0007; color-scheme:dark;
 }

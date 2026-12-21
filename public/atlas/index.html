@@ -1,23 +1,37 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>星野档案 · Seestar S50</title>
+<title>星图 · AstroLab</title>
+<link rel="stylesheet" href="../theme.css">
 <link rel="stylesheet" href="atlas.css">
 </head><body>
-<header><div class="brand"><svg viewBox="0 0 44 44" aria-hidden="true"><circle cx="22" cy="22" r="15" fill="none"/><ellipse cx="22" cy="22" rx="21" ry="6" fill="none" transform="rotate(-37 22 22)"/><path d="M18 15l2 5 5 2-5 2-2 5-2-5-5-2 5-2Z"/><circle cx="34" cy="10" r="2.7"/></svg>星图</div>
-<div id="searchbox"><span>⌕</span><input type="search" id="search" autocomplete="off" placeholder="查找作品、M / NGC / IC 天体" aria-label="查找天体"><div id="matches" hidden></div></div>
-<div id="topbuttons"><button id="site">观测地</button><button id="time" title="设置日期和时间"></button><button id="now">实时</button><button id="queue">计划 <b>0</b></button></div></header>
 <main>
 <div id="sky">
 <canvas id="sphere" aria-label="水平拖动切换方位，滚轮缩放，解除地平锁定后可上下拖动" tabindex="0"></canvas>
-<div class="tools"><div class="seg"><button id="photos" class="on">实拍影像</button><button id="heat">曝光密度</button></div><button id="layers">图层 ☰</button>
-<button id="level" aria-pressed="true" aria-label="地平锁定" title="地平锁定，点击允许上下拖动"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 9V6a4.5 4.5 0 0 1 9 0v3"/><rect x="3" y="9" width="14" height="9" rx="2"/><path d="M10 12v3"/></svg><span>地平锁定</span></button></div>
-<div id="layermenu" hidden></div>
-<div id="zoom"><button id="home" title="作品总览">⌂</button><button id="plus" title="放大">＋</button><button id="minus" title="缩小">−</button><button id="north" title="朝北看">北</button><button id="target" title="定位所选天体">◎</button></div>
+<div class="tools">
+<div class="seg"><button id="photos" class="on" aria-label="实拍影像">实拍<span>影像</span></button><button id="heat" aria-label="曝光密度">曝光<span>密度</span></button></div>
+<div class="seg" role="group" aria-label="坐标网格">
+  <button id="equatorial" aria-label="赤道网格" title="赤道坐标 · 赤经与赤纬（J2000）">赤道<span>网格</span></button>
+  <button id="zenith" aria-label="天顶网格" title="天顶坐标 · 本地方位角与天顶距">天顶<span>网格</span></button>
+</div>
+<button id="layers">图层<span> ☰</span></button>
+<button id="level" aria-pressed="true" aria-label="地平锁定" title="地平锁定，点击允许上下拖动"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 9V6a4.5 4.5 0 0 1 9 0v3"/><rect x="3" y="9" width="14" height="9" rx="2"/><path d="M10 12v3"/></svg><span>地平锁定</span></button>
+<div id="searchbox">
+  <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></svg>
+  <input type="search" id="search" autocomplete="off" placeholder="查找作品、M / NGC / IC 天体" aria-label="查找天体" aria-controls="matches">
+  <div id="matches" hidden></div>
+</div>
+</div>
+<div id="layermenu" hidden>
+  <div id="layerOptions"></div>
+  <label id="yearFilter">作品年份 <select id="year"><option value="">全部年份</option></select></label>
+</div>
+<div id="zoom"><button id="home" title="星图总览">⌂</button><button id="plus" title="放大">＋</button><button id="minus" title="缩小">−</button><button id="north" title="朝北看">北</button><button id="overhead" title="天顶全景 · 上北左东">顶</button><button id="target" title="定位所选天体">◎</button></div>
 <div id="hint" hidden></div>
 <div id="mapfoot"><div><div id="pointer"></div><small id="scale"></small></div><button id="pin" title="以当前视野中心为自选拍摄点">＋ 取景中心</button><button id="help" aria-label="帮助">?</button></div>
 <div id="legend" hidden><b>局部曝光 · 分钟</b><div></div><span>0</span><span>5</span><span>15</span><span>30</span><span>60+</span></div>
 </div>
-<aside id="inspector">
+<aside>
+<div id="inspector">
 <div class="tabline"><small>目标详情</small><button id="viewplan">时段 ↓</button><button id="goto">放大定位 ↗</button></div>
 <div id="detail"></div>
 <section class="forecast"><div class="flex"><h3>观测窗口</h3><select id="mode" aria-label="观测条件"><option value="free">开阔地</option><option value="safe">阳台 · 保守</option><option value="wide">阳台 · 扩展</option></select></div>
@@ -25,10 +39,25 @@
 <div class="under"><span>目标高度</span><span>可拍时段</span><span>日照 / 曙暮光</span></div>
 <div id="windows"></div><div id="condition"></div>
 </section>
-<div class="action"><button id="backhour">−1h</button><button id="aheadhour">+1h</button><button id="add">＋ 加入计划</button></div>
+</div>
+<div class="planning">
+  <div class="observing" role="group" aria-label="观测地、时间与计划">
+    <button id="site" aria-label="设置观测地">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.7"/></svg>
+      <span>观测地</span>
+      <svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+    </button>
+    <button id="queue" title="查看补拍计划">计划 <b>0</b></button>
+    <button id="time" title="设置日期和时间">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+      <time></time>
+    </button>
+    <button id="now" title="恢复实时观测">实时</button>
+  </div>
+  <div class="action"><button id="backhour">−1h</button><button id="aheadhour">+1h</button><button id="add">＋ 加入计划</button></div>
+</div>
 </aside>
 </main>
-<footer><div class="footbar"><strong>作品库</strong><small id="tot"></small><select id="year" aria-label="按拍摄年份筛选"><option value="">全部年份</option></select><button id="prev">‹</button><button id="next">›</button></div><div id="strip"></div></footer>
 <dialog id="modal"><form method="dialog"><button class="close" aria-label="关闭">×</button></form><div id="inside"></div></dialog>
 <div id="toast" hidden></div>
 <script src="astronomy.js"></script><script src="CAT.js"></script><script src="app.js"></script>

@@ -9,9 +9,9 @@ Windows x64 便携天文摄影档案。启动 AstroLab.exe 即可浏览作品、
 
 ## 数据流
 
-首次从 S50 星野档案的三个索引文件和图片目录导入。Rust 读取 JSON 赋值中的数据，核对观测、坐标、网格和图片尺寸，复制到以 SHA-256 命名的资产库，读回核验后在事务内登记。运行期通过 Tauri 命令和本地文件协议读取数据。星图只内置星表、星历和绘制逻辑，作品、覆盖、计划和机位来自数据库。
+在本机恢复便携包的 data 目录，或用 AstroLab Sync 同步已有图库。空库也可以查看星图并制定观测计划。运行期通过 Tauri 命令和本地文件协议读取数据。星图只内置星表、星历和绘制逻辑，作品、覆盖、计划和机位来自数据库。
 
-SQLite 按作品组保存完整解算及版本，使用 JSON 视图展开 works、observations、images 和 patches。一个作品组内的像素变换和覆盖网格一起保存、一起同步。收藏与备注按图片版本独立，计划按整张清单处理。机位和连接基线单独保存在 local 表。当前记录为作品级和观测时段级，未索引逐帧原片。
+SQLite 按作品组保存完整解算及版本，使用 JSON 视图展开 works、observations、images 和 patches。一个作品组内的像素变换和覆盖网格一起保存、一起同步。收藏与备注按图片版本独立，拍摄设备和观测参数分别记录。可在桌面端或授权本机 Agent 补录拍摄信息。计划按整张清单处理。机位和连接基线单独保存在 local 表。当前记录为作品级和观测时段级，未索引逐帧原片。
 
 ## 构建
 
@@ -24,18 +24,17 @@ cargo build --release --locked --workspace --features astrolab-sync/server
 cargo test --release --locked -p astrolab --test sync
 ```
 
-将 target/release 下的 AstroLab.exe、astro.exe、astrolab-mcp.exe 一起放进一个新文件夹。空库可由桌面导入，也可在新文件夹中运行以下命令。astrolab-sync-server.exe 仅供自托管服务使用。
+将 target/release 下的 AstroLab.exe、astro.exe、astrolab-mcp.exe 一起放进一个新文件夹。已有图库可在应用关闭时把 data 目录一起复制到新文件夹，运行下列命令校验。astrolab-sync-server.exe 仅供自托管服务使用。
 
 ```powershell
-$atlas = Read-Host "请输入星野档案目录"
-.\astro.exe import "$atlas"
+.\astro.exe stats
 .\astro.exe verify
 ```
 
-开发时可在单次进程设置 ASTROLAB_DATA_DIR 绝对路径来隔离数据。可选的 MCP 验收脚本依赖原始 S50 测试快照及已导入该快照的便携目录。脚本只读交付库，在临时目录测试导入和 MCP 权限。以下命令从项目根运行。
+开发时可在单次进程设置 ASTROLAB_DATA_DIR 绝对路径来隔离数据。可选的 MCP 验收脚本依赖原始 S50 测试快照及对应的便携目录。脚本只读交付库，在临时副本中测试 MCP 权限。打包脚本和验收脚本需要 Python 的 SQLite 版本至少为 3.38。以下命令从项目根运行。
 
 ```powershell
-$kit = Read-Host "请输入已导入测试快照的便携目录"
+$kit = Read-Host "请输入测试快照对应的便携目录"
 $atlas = Read-Host "请输入对应的星野档案目录"
 python -B tools/qa/check_mcp.py "$kit" "$atlas"
 ```

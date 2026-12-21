@@ -10,7 +10,7 @@ pub mod client;
 #[cfg(feature = "server")]
 pub mod server;
 pub type Result<T> = std::result::Result<T, String>;
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 pub const MAX_BLOB: usize = 128 * 1024 * 1024;
 mod astro;
 pub use astro::*;

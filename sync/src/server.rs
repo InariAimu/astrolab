@@ -252,8 +252,14 @@ async fn changes(
         .map_err(internal)?;
     let mut cursor = q.after;
     let mut records = Vec::new();
+    let mut bytes = 0;
     for row in rows {
         let (seq, r) = row.map_err(internal)?;
+        // A page of works with large exposure grids must fit the client's 32 MiB limit.
+        bytes += serde_json::to_vec(&r).map_err(internal)?.len() + 1;
+        if bytes > 30 * 1024 * 1024 {
+            break;
+        }
         cursor = seq;
         records.push(r);
     }

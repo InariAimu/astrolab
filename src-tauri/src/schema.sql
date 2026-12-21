@@ -1,6 +1,7 @@
 CREATE TABLE IF NOT EXISTS entities (
   key TEXT PRIMARY KEY, body TEXT NOT NULL CHECK(json_valid(body)),
-  CHECK (key IN ('works/'||json_extract(body,'$.id'),'marks/'||json_extract(body,'$.id'),'plans/queue'))
+  CHECK (key IN ('works/'||json_extract(body,'$.id'),'marks/'||json_extract(body,'$.id'),
+                 'devices/'||json_extract(body,'$.id'),'captures/'||json_extract(body,'$.id'),'plans/queue'))
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS local (key TEXT PRIMARY KEY, body TEXT NOT NULL CHECK(json_valid(body))) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS imports (
@@ -29,4 +30,11 @@ CREATE VIEW IF NOT EXISTS patches AS
  SELECT w.id work_id,p.value->>'$.id' patch,p.value->>'$.name' name,p.value->>'$.ra' ra_deg,
  p.value->>'$.dec' dec_deg,p.value->>'$.goal' goal_s,p.value->>'$.baseline' baseline_frames
  FROM works w,json_each(w.body,'$.patches') p;
-PRAGMA user_version=1;
+CREATE VIEW IF NOT EXISTS capture_details AS
+ SELECT o.*, c.body->>'$.id' capture_id, c.body->>'$.deviceId' device_id, d.body->>'$.name' device_name,
+ c.body->>'$.ambientC' ambient_c, c.body->>'$.sensorC' sensor_c, c.body->>'$.humidity' humidity,
+ c.body->>'$.gain' gain, c.body->>'$.note' note
+ FROM observations o LEFT JOIN entities c ON c.key LIKE 'captures/%'
+ AND c.body->>'$.workId'=o.work_id AND (c.body->>'$.start')||'+08:00'=o.start_iso AND c.body->>'$.target'=o.target
+ LEFT JOIN entities d ON d.key='devices/'||(c.body->>'$.deviceId');
+PRAGMA user_version=2;

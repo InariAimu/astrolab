@@ -1,0 +1,22 @@
+.titlebar-sync .sync-indicator { margin-right: 0; }
+.sync-popover {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 7px);
+  z-index: 42;
+  width: 342px;
+  padding: 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--card);
+  box-shadow: var(--shadow);
+  overflow-wrap: anywhere;
+}
+.sync-popover .bar { justify-content: space-between; }
+.sync-popover > p { margin-top: 7px; user-select: text; }
+.sync-summary { margin: 14px 0; padding-block: 12px; border-block: 1px solid var(--line); }
+.sync-summary p { color: var(--text-2); margin: 2px 0; overflow-wrap: anywhere; }
+.sync-summary p.sync-problem { color: var(--danger); }
+.sync-spin { animation: sync-spin 1.2s linear infinite; }
+@keyframes sync-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .sync-spin { animation: none; } }

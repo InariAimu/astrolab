@@ -88,9 +88,89 @@ fn validate_work(w: &Value) -> bool {
         })
     })
 }
+// Session order and the selected image version can change without changing the observation.
+pub fn capture_id(work: &str, start: &str, target: &str) -> String {
+    hash(&serde_json::to_vec(&(work, start, target)).unwrap())
+}
+
+pub fn session_id(work: &str, t: &Value) -> String {
+    capture_id(
+        work,
+        t[0].as_str().unwrap_or_default(),
+        t[6].as_str().unwrap_or_default(),
+    )
+}
+
+fn fields(v: &Value, allowed: &[&str]) -> bool {
+    v.as_object()
+        .is_some_and(|o| o.keys().all(|k| k == "id" || allowed.contains(&k.as_str())))
+}
+fn optional_text(v: &Value, limit: usize) -> bool {
+    v.is_null()
+        || v.as_str()
+            .is_some_and(|s| s.chars().count() <= limit && !s.contains('\0'))
+}
+fn number(v: &Value, min: f64, max: f64) -> bool {
+    v.is_null() || v.as_f64().is_some_and(|n| (min..=max).contains(&n))
+}
+pub const DEVICE_FIELDS: &[&str] = &[
+    "name",
+    "manufacturer",
+    "kind",
+    "apertureMm",
+    "focalLengthMm",
+    "sensor",
+    "description",
+    "active",
+];
+pub const CAPTURE_FIELDS: &[&str] = &[
+    "deviceId", "ambientC", "sensorC", "humidity", "gain", "note",
+];
+fn valid_device(v: &Value) -> bool {
+    fields(v, DEVICE_FIELDS)
+        && v["name"].as_str().is_some_and(|s| {
+            !s.trim().is_empty() && s.chars().count() <= 100 && !s.chars().any(char::is_control)
+        })
+        && v["active"].is_boolean()
+        && ["manufacturer", "kind", "sensor"]
+            .iter()
+            .all(|k| optional_text(&v[*k], 100))
+        && ["apertureMm", "focalLengthMm"]
+            .iter()
+            .all(|k| number(&v[*k], 0.01, 1_000_000.))
+        && optional_text(&v["description"], 3000)
+}
+fn valid_capture(v: &Value) -> bool {
+    let (Some(work), Some(start), Some(target)) = (
+        v["workId"].as_str(),
+        v["start"].as_str(),
+        v["target"].as_str(),
+    ) else {
+        return false;
+    };
+    v.as_object().is_some_and(|o| {
+        o.keys().all(|k| {
+            matches!(k.as_str(), "id" | "workId" | "start" | "target")
+                || CAPTURE_FIELDS.contains(&k.as_str())
+        })
+    }) && v["id"] == capture_id(work, start, target)
+        && (v["deviceId"].is_null() || v["deviceId"].as_str().is_some_and(valid_id))
+        && ["ambientC", "sensorC"]
+            .iter()
+            .all(|k| number(&v[*k], -273.15, 1000.))
+        && number(&v["humidity"], 0., 100.)
+        && number(&v["gain"], 0., 1_000_000.)
+        && optional_text(&v["note"], 3000)
+}
+
 pub fn validate_entity(key: &str, value: &Option<Value>) -> Result<()> {
     let (collection, id) = key.split_once('/').ok_or("无效的同步记录")?;
-    if !valid_id(id) || !matches!(collection, "works" | "marks" | "plans") {
+    if !valid_id(id)
+        || !matches!(
+            collection,
+            "works" | "marks" | "plans" | "devices" | "captures"
+        )
+    {
         return Err("无效的记录 ID".into());
     }
     let Some(v) = value else {
@@ -101,6 +181,8 @@ pub fn validate_entity(key: &str, value: &Option<Value>) -> Result<()> {
     }
     let ok = match collection {
         "works" => validate_work(v) && !blob_names(key, v)?.is_empty(),
+        "devices" => valid_device(v),
+        "captures" => valid_capture(v),
         "marks" => {
             v["favorite"].is_boolean() && v["note"].as_str().is_some_and(|s| s.len() <= 16000)
         }
@@ -128,14 +210,32 @@ pub fn validate_entity(key: &str, value: &Option<Value>) -> Result<()> {
 }
 pub fn validate_graph(items: &Entities) -> Result<()> {
     let mut images = BTreeSet::new();
+    let mut sessions = BTreeSet::new();
     for (k, v) in items {
         validate_entity(k, &Some(v.clone()))?;
-        if k.starts_with("works/") {
+        if let Some(work) = k.strip_prefix("works/") {
+            for t in v["times"].as_array().unwrap() {
+                if !sessions.insert(session_id(work, t)) {
+                    return Err(format!("同一目标的观测开始时间重复 {work}"));
+                }
+            }
             for id in std::iter::once(&v["id"])
                 .chain(v["variants"].as_array().unwrap().iter().map(|x| &x["src"]))
             {
                 if !images.insert(id.as_str().unwrap()) {
                     return Err("版本编号重复".into());
+                }
+            }
+        }
+    }
+    for (k, v) in items {
+        if let Some(id) = k.strip_prefix("captures/") {
+            if !sessions.contains(id) {
+                return Err("找不到对应的观测时段".into());
+            }
+            if let Some(device) = v["deviceId"].as_str() {
+                if !items.contains_key(&format!("devices/{device}")) {
+                    return Err("找不到拍摄设备".into());
                 }
             }
         }

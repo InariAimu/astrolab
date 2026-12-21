@@ -5,8 +5,8 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 pub mod agent;
+pub mod capture;
 pub mod exchange;
-pub mod import;
 
 pub fn root() -> Result<PathBuf> {
     if let Some(p) = std::env::var_os("ASTROLAB_DATA_DIR") {
@@ -27,7 +27,14 @@ pub fn db(root: &Path, read_only: bool) -> Result<Connection> {
     let c = Connection::open_with_flags(path, flags)?;
     c.busy_timeout(std::time::Duration::from_secs(5))?;
     let version = c.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))?;
-    if version == 0 && !read_only {
+    if version == 1 && !read_only {
+        let tx =
+            rusqlite::Transaction::new_unchecked(&c, rusqlite::TransactionBehavior::Immediate)?;
+        if tx.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))? == 1 {
+            capture::migrate_v1(&tx)?;
+        }
+        tx.commit()?;
+    } else if version == 0 && !read_only {
         ensure!(
             c.query_row("SELECT count(*) FROM sqlite_master", [], |r| r
                 .get::<_, i32>(0))?
@@ -38,7 +45,10 @@ pub fn db(root: &Path, read_only: bool) -> Result<Connection> {
         tx.execute_batch(include_str!("schema.sql"))?;
         tx.commit()?;
     } else {
-        ensure!(version == 1, "不支持的数据库版本 {version}")
+        ensure!(
+            version == 2 || (version == 1 && read_only),
+            "不支持的数据库版本 {version}"
+        )
     }
     Ok(c)
 }
@@ -80,19 +90,55 @@ pub fn stats(c: &Connection) -> Result<Value> {
 }
 pub fn update(c: &mut Connection, key: &str, value: Value) -> Result<()> {
     let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    if key.starts_with("marks/") || key == "plans/queue" {
+    if key.starts_with("devices/") || key.starts_with("captures/") {
+        capture::edit(&tx, key, &value["changes"], value.get("expected"), false)?;
+        if key.starts_with("devices/")
+            && value["makeDefault"] == true
+            && value["changes"]["active"] == true
+        {
+            put_local(&tx, "defaultDevice", &json!(&key[8..]))?;
+        }
+    } else if key == "defaultDevice" {
+        let all = entities(&tx)?;
+        ensure!(
+            value
+                .as_str()
+                .and_then(|id| all.get(&format!("devices/{id}")))
+                .is_some_and(|v| v["active"] == true),
+            "设备不存在或已停用"
+        );
+        put_local(&tx, key, &value)?;
+    } else if key.starts_with("marks/") || key == "plans/queue" {
         let mut all = entities(&tx)?;
         all.insert(key.into(), value);
         persist(&tx, &all)?;
     } else {
         ensure!(
-            matches!(key, "site" | "layers" | "mode" | "mcp" | "thumbnails"),
+            matches!(
+                key,
+                "site" | "layers" | "mode" | "mcp" | "thumbnails" | "mcpWrite"
+            ),
             "未知设置"
         );
+        if matches!(key, "mcp" | "thumbnails" | "mcpWrite") {
+            ensure!(value.is_boolean(), "开关值无效");
+        }
         put_local(&tx, key, &value)?;
     }
     tx.commit()?;
     Ok(())
+}
+pub fn read_original(root: &Path, rel: &str) -> Result<(Vec<u8>, String)> {
+    let name = astrolab_sync::blob_name(rel).map_err(anyhow::Error::msg)?;
+    let path = root.join(rel).canonicalize()?;
+    ensure!(
+        path.parent() == Some(root.canonicalize()?.join("assets").as_path()),
+        "图片路径异常"
+    );
+    let raw = std::fs::read(path)?;
+    let hash = astrolab_sync::hash(&raw);
+    ensure!(hash == name[..64], "图片校验失败");
+    Ok((raw, hash))
 }
 pub fn verify(root: &Path, c: &Connection) -> Result<Value> {
     ensure!(

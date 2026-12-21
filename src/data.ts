@@ -34,18 +34,61 @@ export type Photo = {
   url: string;
   mark: Mark;
 };
+export type Device = {
+  id: string;
+  name: string;
+  active: boolean;
+  manufacturer?: string;
+  kind?: string;
+  apertureMm?: number;
+  focalLengthMm?: number;
+  sensor?: string;
+  description?: string;
+};
+export type Capture = {
+  id: string;
+  workId: string;
+  start: string;
+  target: string;
+  deviceId?: string;
+  ambientC?: number;
+  sensorC?: number;
+  humidity?: number;
+  gain?: number;
+  note?: string;
+};
+export type SyncConfig = { url: string; deviceId: string; enabled: boolean };
+export type SyncResult = {
+  device: string; url: string; time: string; downloaded: number; uploaded: number;
+  records?: number; cursor?: number; conflicts: number; skyChanged?: boolean;
+};
 export type Library = {
+  observationIds: Record<string, string[]>;
   root: string;
   config: string;
   stats: { frames: number; images: number; sessions: number; seconds: number; works: number; grids: number };
   prefs: Record<string, unknown>;
   entities: Record<string, unknown>;
   sync: {
-    last?: { device: string; url: string; time: string; downloaded: number; uploaded: number };
+    config: SyncConfig;
+    hasToken: boolean;
+    last?: SyncResult;
     conflicts: string[];
     pending: number;
   };
 };
+export function devices(db: Library) {
+  return Object.entries(db.entities).filter(([key]) => key.startsWith('devices/'))
+    .map(([,v]) => v as Device).sort((a,b) => Number(b.active) - Number(a.active) || a.name.localeCompare(b.name));
+}
+export function observation(db: Library, w: Work, slot: number) {
+  const t = w.times[slot];
+  const id = db.observationIds[w.id][slot];
+  const capture = db.entities['captures/' + id] as Capture | undefined;
+  const device = capture?.deviceId ? db.entities['devices/' + capture.deviceId] as Device : undefined;
+  return { id, w, t, capture, device };
+}
+export type Observation = ReturnType<typeof observation>;
 export const load = () => invoke<Library>('library');
 export const persist = (key: string, value: unknown) => invoke('save', { key, value });
 export const queue = (db: Library) => (db.entities['plans/queue'] as { items: unknown[] })?.items ?? [];

@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+use anyhow::{ensure, Context};
 use astrolab::*;
 use serde_json::{json, Value};
+use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::Manager;
 
@@ -13,14 +15,30 @@ fn view_data() -> anyhow::Result<Value> {
     let c = c.transaction()?;
     let all = entities(&c)?;
     let mut prefs = json!({});
-    for k in ["site", "origin", "layers", "mode", "thumbnails", "mcp"] {
+    for k in [
+        "site",
+        "origin",
+        "layers",
+        "mode",
+        "thumbnails",
+        "mcp",
+        "mcpWrite",
+        "defaultDevice",
+        "captureRevision",
+    ] {
         prefs[k] = local(&c, k)?;
     }
     let cmd = std::env::current_exe()?.with_file_name("astrolab-mcp.exe");
     let config = format!("[mcp_servers.astrolab]\ncommand = {}", json!(cmd));
     Ok(
-        json!({"root":path,"config":config,"entities":all,"stats":stats(&c)?,"prefs":prefs,"sync":exchange::info(&c,&all)?}),
+        json!({"root":path,"config":config,"entities":all,"observationIds":capture::observation_ids(&all),"stats":stats(&c)?,"prefs":prefs,"sync":exchange::info(&c,&all)?}),
     )
+}
+#[tauri::command]
+fn capture_revision() -> Result<Value, String> {
+    root()
+        .and_then(|path| local(&db(&path, true)?, "captureRevision"))
+        .map_err(err)
 }
 #[tauri::command]
 fn library() -> Result<Value, String> {
@@ -31,14 +49,42 @@ fn save(key: String, value: Value) -> Result<(), String> {
     (|| update(&mut db(&root()?, false)?, &key, value))().map_err(err)
 }
 #[tauri::command]
-async fn import_atlas(path: String) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        root()
-            .and_then(|r| import::atlas(&r, std::path::Path::new(&path)))
-            .map_err(err)
+async fn export_original(window: tauri::Window, id: String) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<bool> {
+        ensure!(astrolab_sync::valid_id(&id), "无效的版本编号");
+        let root = root()?;
+        let rel: String =
+            db(&root, true)?.query_row("SELECT path FROM images WHERE id=?1", [&id], |row| {
+                row.get(0)
+            })?;
+        let (bytes, _) = read_original(&root, &rel)?;
+        let Some(dest) = rfd::FileDialog::new()
+            .set_parent(&window)
+            .set_title("导出原图")
+            .set_file_name(format!("{id}.png"))
+            .add_filter("PNG 原图", &["png"])
+            .save_file()
+        else {
+            return Ok(false);
+        };
+        let dir = dest.parent().context("导出路径无效")?.canonicalize()?;
+        ensure!(
+            !dir.starts_with(root.canonicalize()?),
+            "请选择图库数据目录以外的位置"
+        );
+        ensure!(
+            dest.extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("png")),
+            "请使用 .png 扩展名"
+        );
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        file.write_all(&bytes)?;
+        file.persist(dest)?;
+        Ok(true)
     })
     .await
     .map_err(|e| e.to_string())?
+    .map_err(err)
 }
 #[tauri::command]
 async fn check_library() -> Result<Value, String> {
@@ -47,6 +93,12 @@ async fn check_library() -> Result<Value, String> {
     })
     .await
     .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+fn save_sync_config(config: exchange::SyncConfig, token: String) -> Result<(), String> {
+    root()
+        .and_then(|r| exchange::save_config(&r, config, &token))
+        .map_err(err)
 }
 #[tauri::command]
 async fn sync_now(
@@ -84,7 +136,6 @@ fn compare_conflict(key: String) -> Result<Value, String> {
 }
 fn main() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let dir = root()?;
             std::fs::create_dir_all(dir.join("assets"))?;
@@ -108,10 +159,12 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             library,
+            capture_revision,
             save,
-            import_atlas,
+            export_original,
             check_library,
             sync_now,
+            save_sync_config,
             compare_conflict,
             resolve_conflict
         ])

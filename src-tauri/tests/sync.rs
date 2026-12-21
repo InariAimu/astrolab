@@ -30,6 +30,21 @@ async fn offline_changes_conflict_and_resume() -> anyhow::Result<()> {
     items.insert("works/T1".into(),json!({"id":"T1","name":"test","size":[2,2],"path":path,"order":0,"solution":"synthetic","bytes":data.len(),"seconds":1,"times":[["2020-01-01","2020-01-02",1,1,"LP",1,"T1","test"]],"kind":"test","variants":[],"sky":[1,1],"matrix":[[1,0],[0,1],[0,0]]}));
     persist(&ca, &items)?;
     put_local(&ca, "site", &json!({"private":true}))?;
+    let capture_key = format!(
+        "captures/{}",
+        astrolab::capture::observation_ids(&items)["T1"][0]
+    );
+    update(
+        &mut ca,
+        "devices/scope",
+        json!({"changes":{"name":"Telescope","description":"A\nB"}}),
+    )?;
+    update(
+        &mut ca,
+        &capture_key,
+        json!({"changes":{"deviceId":"scope","ambientC":-4.5,"gain":0}}),
+    )?;
+    put_local(&ca, "mcpWrite", &json!(true))?;
     let run_a = || exchange::run(&a, &url, "a", token_a.clone(), false);
     let run_b = || exchange::run(&b, &url, "b", token_b.clone(), false);
     assert!(exchange::run(&b, &url, "b", "x".repeat(36), false)
@@ -39,6 +54,30 @@ async fn offline_changes_conflict_and_resume() -> anyhow::Result<()> {
     assert_eq!(run_b().await?["downloaded"], 1);
     assert_eq!(std::fs::read(b.join(path))?, data);
     assert!(local(&cb, "site")?.is_null());
+    assert!(local(&cb, "mcpWrite")?.is_null());
+    assert_eq!(entities(&cb)?[&capture_key]["ambientC"], -4.5);
+    assert_eq!(entities(&cb)?["devices/scope"]["description"], "A\nB");
+    let previous = entities(&cb)?[&capture_key].clone();
+    update(
+        &mut cb,
+        &capture_key,
+        json!({"expected":previous,"changes":{"humidity":0}}),
+    )?;
+    assert!(update(
+        &mut cb,
+        &capture_key,
+        json!({"expected":previous,"changes":{"humidity":34}})
+    )
+    .is_err());
+    assert!(update(
+        &mut cb,
+        &capture_key,
+        json!({"changes":{"deviceId":"missing"}})
+    )
+    .is_err());
+    assert!(update(&mut cb, &capture_key, json!({"changes":{"humidity":102}})).is_err());
+    assert_eq!(entities(&cb)?[&capture_key]["humidity"], 0);
+    run_b().await?;
     assert_eq!(run_a().await?["uploaded"], 0);
     let key = "marks/T1";
     update(&mut ca, key, json!({"id":"T1","favorite":true,"note":"a"}))?;
