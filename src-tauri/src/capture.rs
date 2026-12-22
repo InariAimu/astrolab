@@ -1,6 +1,6 @@
 use super::*;
 use anyhow::{bail, Context};
-use astrolab_sync::{session_id, valid_id, CAPTURE_FIELDS, DEVICE_FIELDS};
+use astrolab_sync::{session_id, valid_id, CAPTURE_FIELDS, DEVICE_FIELDS, SITE_FIELDS};
 use std::collections::BTreeMap;
 
 pub fn observation_ids(all: &Entities) -> BTreeMap<String, Vec<String>> {
@@ -24,16 +24,17 @@ fn identity(work: &str, t: &Value) -> Value {
 }
 
 // Only the original S50 snapshot is known to have a single instrument.
-pub fn migrate_v1(tx: &Connection) -> Result<()> {
+pub fn migrate(tx: &Connection, version: u32) -> Result<()> {
     tx.execute_batch(
-        "DROP VIEW images; DROP VIEW observations; DROP VIEW patches; DROP VIEW works;
+        "DROP VIEW IF EXISTS capture_details; DROP VIEW images; DROP VIEW observations; DROP VIEW patches; DROP VIEW works;
         ALTER TABLE entities RENAME TO previous_entities;",
     )?;
     tx.execute_batch(include_str!("schema.sql"))?;
     tx.execute_batch("INSERT INTO entities SELECT key,body FROM previous_entities; DROP TABLE previous_entities;")?;
     let mut all = entities(tx)?;
     let stats = stats(tx)?;
-    if stats["works"] == 16
+    if version == 1
+        && stats["works"] == 16
         && stats["images"] == 21
         && stats["sessions"] == 26
         && stats["frames"] == 3910
@@ -92,6 +93,35 @@ fn new_capture(all: &Entities, id: &str) -> Result<Value> {
     bail!("未找到观测时段，请先查询 list_observations")
 }
 
+pub fn new_site(id: &str) -> Value {
+    json!({"id":id,"active":true,"private":true,"minAltitude":30,"twilight":-18,"efficiency":70,"windows":[]})
+}
+
+// Covers local edits, remote deactivation and conflict resolution.
+pub fn reconcile_site_prefs(tx: &Connection, all: &Entities) -> Result<()> {
+    for key in ["defaultSite", "selectedSiteId"] {
+        let saved = local(tx, key)?;
+        let Some(id) = saved.as_str() else { continue };
+        let site = all
+            .get(&format!("sites/{id}"))
+            .filter(|s| s["active"] == true);
+        if site.is_none() {
+            put_local(tx, key, &Value::Null)?;
+        }
+        if key == "selectedSiteId" {
+            let window = local(tx, "selectedWindowId")?;
+            if !window.is_null()
+                && !site
+                    .and_then(|s| s["windows"].as_array())
+                    .is_some_and(|ws| ws.iter().any(|w| w["id"] == window))
+            {
+                put_local(tx, "selectedWindowId", &Value::Null)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 // Both UI and stdio callers merge a bounded set of fields inside the same write lock.
 pub fn edit(
     tx: &Connection,
@@ -114,12 +144,14 @@ pub fn edit(
     }
     let allowed = match kind {
         "devices" => DEVICE_FIELDS,
+        "sites" => SITE_FIELDS,
         "captures" => CAPTURE_FIELDS,
         _ => bail!("不支持的记录类型"),
     };
     let mut value = match old {
         Some(v) => v.clone(),
         None if kind == "devices" => json!({"id":id,"active":true}),
+        None if kind == "sites" => new_site(id),
         None => new_capture(&all, id)?,
     };
     for (k, v) in patch {
@@ -127,6 +159,18 @@ pub fn edit(
             allowed.contains(&k.as_str()) && !(agent && k == "active"),
             "不允许写入字段 {k}"
         );
+        if agent && kind == "sites" && k == "private" && old.is_some_and(|s| s["private"] != false)
+        {
+            ensure!(v == true, "私密地点只能在桌面端设为公开");
+        }
+        if k == "siteId" && !v.is_null() && v != &value[k] {
+            let site = v.as_str().context("地点编号错误")?;
+            ensure!(
+                all.get(&format!("sites/{site}"))
+                    .is_some_and(|s| s["active"] == true),
+                "地点不存在或已停用"
+            );
+        }
         if k == "deviceId" && !v.is_null() && v != &value[k] {
             let device = v.as_str().context("设备编号错误")?;
             ensure!(
@@ -150,9 +194,12 @@ pub fn edit(
     if kind == "devices" && value["active"] == false && local(tx, "defaultDevice")? == id {
         put_local(tx, "defaultDevice", &Value::Null)?;
     }
+    if kind == "sites" {
+        reconcile_site_prefs(tx, &all)?;
+        bump_revision(tx, "sitesRevision")?;
+    }
     if agent {
-        let revision = local(tx, "captureRevision")?.as_u64().unwrap_or(0);
-        put_local(tx, "captureRevision", &json!(revision + 1))?;
+        bump_revision(tx, "captureRevision")?;
     }
     Ok(value)
 }

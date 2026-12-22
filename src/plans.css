@@ -1,0 +1,35 @@
+.plans section + section { margin-top: 30px; }
+.plan-heading { min-height: 34px; margin-bottom: 7px; }
+.plan-heading button { margin-left: auto; }
+.plan-row {
+  display: grid;
+  grid-template-columns: minmax(160px, 1fr) minmax(176px, .7fr) 135px 196px;
+  align-items: center;
+  gap: 14px;
+  border-top: 1px solid var(--line);
+  padding: 13px 0;
+}
+.plan-position, .plan-goal { display: grid; justify-items: start; gap: 3px; }
+.plan-position span { color: var(--text-2); font-size: 13px; user-select: text; }
+.plan-goal strong { font-size: 13px; font-weight: 500; }
+.plan-name { overflow-wrap: anywhere; }
+.plan-name strong { font-weight: 600; }
+.plan-name .subtle-badge { margin-right: 8px; color: var(--accent-text); }
+.plan-name button { color: var(--text-3); font-size: 12px; margin-top: 4px; text-align: left; }
+.plan-name button:hover { color: var(--text); text-decoration: underline; }
+.plan-row .plan-actions { gap: 5px; justify-content: flex-end; }
+.plan-actions .icon-button:hover { color: var(--danger); }
+.plans .goal-edit { gap: 3px; font-size: 12px; }
+.goal-edit input { width: 63px; padding: 3px 5px; height: 29px; }
+.plan-empty { padding: 17px; border: 1px dashed var(--line-strong); border-radius: 8px; }
+.patch-suggestions { margin-top: 16px; }
+.patch-suggestions .bar { justify-content: space-between; }
+.patch-suggestions .bar h2 { margin: 0; }
+.patch-suggestions .session { gap: 7px; }
+.patch-suggestions .session span { margin-right: auto; }
+.patch-suggestions .session button { min-width: 70px; }
+.patch-suggestions .button.enrolled { color: var(--success); }
+.patch-suggestions .button.open-plans { padding-left: 0; color: var(--accent-text); }
+@media (max-width: 1110px) {
+  .plan-row { grid-template-columns: minmax(125px, 1fr) 166px 132px 186px; gap: 9px; }
+}

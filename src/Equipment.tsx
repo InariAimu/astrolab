@@ -1,55 +1,9 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Pencil, Plus, Star, Telescope, X } from 'lucide-react';
-import { devices, label, persist, sum, time, type Device, type Library, type Observation } from './data';
-
-type Props = { db: Library; refresh: () => Promise<void> };
-type ModalProps = { title: string; children: ReactNode; close: () => void; save: (data: FormData) => Promise<void> };
-
-function Editor({ title, children, close, save }: ModalProps) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    const node = dialog.current!;
-    node.showModal();
-    return () => node.close();
-  }, []);
-  return (
-    <dialog className="equipment-editor" ref={dialog} aria-label={title}
-      onCancel={(e) => { e.preventDefault(); if (!busy) close(); }}>
-      <form onSubmit={async (e) => {
-        e.preventDefault();
-        if (busy) return;
-        const data = new FormData(e.currentTarget);
-        setBusy(true);
-        try {
-          await save(data);
-          close();
-        } catch (err) {
-          setError(String(err));
-          setBusy(false);
-        }
-      }}>
-        <header><h2>{title}</h2><button type="button" className="icon-button" aria-label="关闭" disabled={busy} onClick={close}><X /></button></header>
-        <div className="equipment-fields">{children}</div>
-        {error && <p role="alert">{error}</p>}
-        <footer>
-          <button type="button" className="button ghost" disabled={busy} onClick={close}>取消</button>
-          <button className="button primary" type="submit" disabled={busy}>{busy ? '保存中…' : '保存'}</button>
-        </footer>
-      </form>
-    </dialog>
-  );
-}
-
-function fields(data: FormData, names: string[], numbers: string[]) {
-  const result: Record<string, number | string | null> = {};
-  for (const name of [...names, ...numbers]) {
-    const value = String(data.get(name) ?? '').trim();
-    result[name] = !value ? null : numbers.includes(name) ? Number(value) : value;
-  }
-  return result;
-}
+import { useState } from 'react';
+import { Pencil, Plus, Star, Telescope } from 'lucide-react';
+import { devices, sites, label, persist, time, type Device, type Observation } from './data';
+import { Editor, fields, type Props } from './Editor';
+import { CaptureStats } from './CaptureStats';
+import { SiteEditor } from './Sites';
 
 function specs(d: Device) {
   return [d.manufacturer, d.kind, d.apertureMm && '口径 ' + d.apertureMm + ' mm',
@@ -111,12 +65,7 @@ export function Equipment({ db, refresh, rows, report, viewLog }: Props & {
                 <button className="button secondary small" onClick={() => setEdit({ device: d })}><Pencil />编辑</button>
               </header>
               {d.description && <p className="equipment-note">{d.description}</p>}
-              <div className="equipment-stats">
-                <div><small>作品组</small><strong>{new Set(records.map(({ w }) => w.id)).size}</strong></div>
-                <div><small>观测时段</small><strong>{records.length}</strong></div>
-                <div><small>入选帧数</small><strong>{records.reduce((n, { t }) => n + t[2], 0).toLocaleString()}</strong></div>
-                <div><small>有效曝光</small><strong>{time(sum(records.map(({ t }) => t)))}</strong></div>
-              </div>
+              <CaptureStats records={records} />
               <footer>
                 <button className="button ghost small" disabled={!records.length} onClick={() => viewLog(d.id)}>查看观测日志</button>
                 {d.active && !isDefault && <button className="button ghost small" onClick={() =>
@@ -134,6 +83,10 @@ export function Equipment({ db, refresh, rows, report, viewLog }: Props & {
 
 export function CaptureEditor({ db, refresh, row, close }: Props & { row: Observation; close: () => void }) {
   const { t, w, capture } = row;
+  const places = sites(db);
+  const [addSite, setAddSite] = useState(false);
+  const [siteId, setSiteId] = useState(capture ? capture.siteId ?? '' :
+    places.find(s => s.active && s.id === db.prefs.defaultSite)?.id ?? '');
   const [add, setAdd] = useState(false);
   const list = devices(db);
   const suggested = list.find((d) => d.active && d.id === db.prefs.defaultDevice);
@@ -141,7 +94,7 @@ export function CaptureEditor({ db, refresh, row, close }: Props & { row: Observ
   const selected = list.find((d) => d.id === id);
   return <>
     <Editor title="拍摄参数" close={close} save={async (form) => {
-      const changes = fields(form, ['deviceId', 'note'], ['ambientC', 'sensorC', 'humidity', 'gain']);
+      const changes = fields(form, ['deviceId', 'siteId', 'note'], ['ambientC', 'sensorC', 'humidity', 'gain']);
       await persist('captures/' + row.id, { expected: capture ?? null, changes });
       await refresh();
     }}>
@@ -165,12 +118,24 @@ export function CaptureEditor({ db, refresh, row, close }: Props & { row: Observ
         {selected && specs(selected) && <p>{specs(selected)}</p>}
         {selected?.description && <p className="equipment-note">{selected.description}</p>}
       </div>
+      <div className="bar wide">
+        <label className="device-choice">拍摄地点
+          <select name="siteId" value={siteId} onChange={e => setSiteId(e.target.value)}>
+            <option value="">未指定</option>
+            {places.filter(s => s.active || s.id === capture?.siteId).map(s => (
+              <option key={s.id} value={s.id}>{s.name}{!s.active ? '（已停用）' : s.id === db.prefs.defaultSite ? '（默认）' : ''}</option>
+            ))}
+          </select>
+        </label>
+        <button type="button" className="button secondary" onClick={() => setAddSite(true)}><Plus />新建地点</button>
+      </div>
       <label>环境温度（°C）<input name="ambientC" type="number" min="-273.15" max="1000" step="any" placeholder="未记录" defaultValue={capture?.ambientC} /></label>
       <label>传感器温度（°C）<input name="sensorC" type="number" min="-273.15" max="1000" step="any" placeholder="未记录" defaultValue={capture?.sensorC} /></label>
       <label>相对湿度（%）<input name="humidity" type="number" min="0" max="100" step="any" placeholder="未记录" defaultValue={capture?.humidity} /></label>
       <label>增益（Gain）<input name="gain" type="number" min="0" max="1000000" step="any" placeholder="未记录" defaultValue={capture?.gain} /></label>
       <label className="wide">拍摄备注<textarea name="note" maxLength={3000} defaultValue={capture?.note} placeholder="记录当晚天气、遮挡和设备状态等" /></label>
     </Editor>
+    {addSite && <SiteEditor db={db} refresh={refresh} close={() => setAddSite(false)} onCreated={setSiteId} />}
     {add && <DeviceEditor db={db} refresh={refresh} close={() => setAdd(false)} onCreated={setId} />}
   </>;
 }

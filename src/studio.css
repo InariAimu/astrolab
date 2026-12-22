@@ -58,7 +58,7 @@ input[type='checkbox'] {width:14px;height:14px;padding:0;accent-color:var(--acce
 .image-context-menu {position:fixed;inset:auto;margin:0;width:max-content;min-width:185px;max-width:calc(100vw - 8px);padding:4px;border:1px solid var(--line-strong);border-radius:8px;background:var(--bg);color:var(--text);box-shadow:var(--shadow);}
 .image-context-menu button {display:flex;align-items:center;gap:10px;width:100%;padding:7px 10px;border-radius:4px;text-align:left;}
 .image-context-menu button:is(:hover,:focus-visible):enabled {background:var(--selected);}
-.sample-badge,.version-badge,.asset-selection-check,.preview-expand,.picked-check,.wall-favorite-marker,.import-check,.import-image-caption {pointer-events:none;}
+.sample-badge,.asset-selection-check,.preview-expand,.picked-check,.wall-favorite-marker,.import-check,.import-image-caption {pointer-events:none;}
 .batch-conversion-summary {padding:0 20px 10px;color:var(--text-2);font-size:var(--font-size-min);}
 
 kbd {font:var(--font-size-min) 'Segoe UI',sans-serif;color:var(--text-3);border:1px solid var(--line);padding:0 4px;border-radius:4px;white-space:nowrap;}
@@ -130,10 +130,10 @@ kbd {font:var(--font-size-min) 'Segoe UI',sans-serif;color:var(--text-3);border:
 .photo-wall .asset-card:hover .asset-frame {box-shadow:none;}
 .photo-wall .asset-card.selected::after {content:'';position:absolute;inset:0;border:3px solid var(--accent-base);border-radius:2px;pointer-events:none;z-index:3;}
 .photo-wall .asset-selection-check {z-index:4;}
-.photo-wall .asset-title {position:absolute;bottom:0;left:0;right:0;margin:0;padding:24px 77px 8px 9px;background:linear-gradient(transparent,#000c);color:white;opacity:0;pointer-events:none;transition:opacity .15s;}
+.photo-wall .asset-title {position:absolute;bottom:0;left:0;right:0;margin:0;padding:28px 36px 8px 10px;background:linear-gradient(transparent,#000d);color:white;opacity:1;pointer-events:none;transition:opacity .15s;}
 .photo-wall .asset-card:hover .asset-title,.photo-wall .asset-card:focus-within .asset-title {opacity:1;}
 .photo-wall .empty-session-card .asset-title {opacity:1;padding:6px 9px;color:var(--text-2);background:var(--subtle);}
-.photo-wall .version-badge {height:22px;bottom:7px;right:7px;border:0;background:#0009;color:white;z-index:2;}
-.photo-wall .asset-card.has-favorite .version-badge,.photo-wall .asset-card:hover .version-badge,.photo-wall .asset-card:focus-within .version-badge {right:36px;}
+.photo-wall .version-badge {height:24px;top:7px;left:7px;border:1px solid #ffffff30;background:#000a;color:white;z-index:2;}
+.photo-wall .asset-title small {display:none;}
 .photo-wall .favorite-button,.photo-wall .wall-favorite-marker {position:absolute;bottom:7px;right:7px;width:22px;height:22px;display:grid;place-items:center;background:#0009;color:white;border-radius:4px;z-index:2;}
 .photo-wall .favorite-button.is-favorite,.photo-wall .wall-favorite-marker {color:#ff9eae;}

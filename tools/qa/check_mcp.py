@@ -78,12 +78,15 @@ def main():
     assert request(proc,'initialize',{'protocolVersion':'2025-11-25'})['result']['serverInfo']['name']=='astrolab'
     assert request(proc,'server/discover')['result']['resultType']=='complete'
     tools=request(proc,'tools/list')['result']['tools']
-    assert len(tools)==9
-    assert {t['name'] for t in tools if not t['annotations']['readOnlyHint']} == {'save_device', 'update_observation'}
+    assert len(tools)==11
+    assert {t['name'] for t in tools if not t['annotations']['readOnlyHint']} == {'save_device', 'save_site', 'update_observation'}
     assert any(t['name']=='list_devices' for t in tools)
     assert request(proc,'tools/call',{'name':'submit_generation_batch'})['error']['code']==-32602
     stats=call(proc,'library_stats')['structuredContent']
-    assert stats==dict(frames=3910,grids=8,images=21,patches=4,seconds=39100,sessions=26,works=16)
+    original=json.loads((src/'WORKS.js').read_text(encoding='utf8').split('=',1)[1].strip().rstrip(';'))
+    counts=[sum(bool(i.get('depth')) for i in [w,*w.get('variants',[])]) for w in original]
+    assert stats==dict(frames=3910,gridWorks=sum(bool(n) for n in counts),gridImages=sum(counts),
+                       images=21,patches=4,seconds=39100,sessions=26,works=16)
     assert call(proc,'search_works',query='猎户座')['structuredContent']['items'][0]['id']=='M42'
     m42=call(proc,'get_work',id='M 42')['structuredContent']
     assert m42['totalExposureS']==3910 and len(m42['work']['variants'])==2
@@ -93,7 +96,7 @@ def main():
     assert call(proc,'get_thumbnail',id='M42')['isError']
     plans=call(proc,'list_plans')['structuredContent']
     assert len(plans['suggested'][0]['patches'])==4
-    assert not any(k in json.dumps(m42).lower() for k in ['"lat"','"lon"','"token"'])
+    assert not any(k in json.dumps(m42).lower() for k in ['"lat"','"lon"','"token"','"depth"'])
     done(proc)
     print('MCP OK',stats,'queue',[(q['key'],q['goal']) for q in plans['queue']])
     with closing(sqlite3.connect((kit/'data/astrolab.sqlite3').as_uri()+'?mode=ro',uri=True)) as c:
@@ -103,7 +106,6 @@ def main():
         for id_,rel,digest in rows:
             raw=(src/'images'/(id_+'.png')).read_bytes()
             assert hashlib.sha256(raw).hexdigest()==digest and (kit/'data'/rel).read_bytes()==raw
-        original=json.loads((src/'WORKS.js').read_text(encoding='utf8').split('=',1)[1].strip().rstrip(';'))
         for w in original:
             actual=json.loads(c.execute('SELECT body FROM works WHERE id=?',[w['id']]).fetchone()[0])
             for k,v in w.items():

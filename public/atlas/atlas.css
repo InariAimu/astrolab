@@ -30,7 +30,8 @@ aside{--pad:17px;min-width:0;min-height:0;display:flex;flex-direction:column;bor
 #inspector{flex:1;min-height:0;overflow:auto;padding:13px var(--pad) 8px;scrollbar-width:thin;scrollbar-color:var(--line-strong) transparent}
 .tabline,.flex{justify-content:space-between}.tabline small,h3{letter-spacing:.07em;font-weight:600}.tabline button,.link{background:none;border:0;color:var(--teal);font-size:12px;padding:1px}
 .cover{position:relative;border-radius:10px;overflow:hidden;width:100%;height:clamp(110px,18vh,218px);padding:0;margin:11px 0 5px;display:block;background:#080d14}
-.cover img{width:100%;height:100%;object-fit:cover;display:block}.cover i{position:absolute;right:9px;bottom:8px;padding:1px 7px;background:#060b13bd;border-radius:6px;font:16px/1.65 sans-serif}
+.cover:has(canvas:not([data-source]))::before{content:'查看原图';position:absolute;inset:0;display:grid;place-items:center;color:#a6afbf;font-size:11px}
+.cover canvas{width:100%;height:100%;object-fit:cover;display:block}.cover i{position:absolute;right:9px;bottom:8px;padding:1px 7px;background:#060b13bd;border-radius:6px;font:16px/1.65 sans-serif}
 h2{font-size:23px;line-height:1.25;letter-spacing:.018em;margin:9px 0 3px}h2 small{font-weight:400;font-size:13px;margin-left:8px}
 h3{font-size:15px;margin:0}.metrics{gap:0;margin:14px 0}.metrics div{flex:auto;padding:0 8px;border-left:1px solid var(--line)}.metrics div:first-child{border:0;padding-left:0}.metrics b{display:block;font-size:16px;font-weight:550}.metrics small{font-size:11px}.metrics div:first-child b{color:var(--teal)}
 .switch{gap:6px;flex-wrap:wrap;margin:9px 0}.switch button,.switch select,.forecast select{font-size:12px;padding:4px 8px}
@@ -138,4 +139,31 @@ dialog{border-radius:15px;width:min(94vw,550px);border:1px solid var(--line-stro
 }
 @media(min-width:800px) and (max-height:750px){
  #chart{height:85px}#detail .cover{height:51px}.planning{padding:6px 0}
+}
+
+#mode{max-width:68%;text-overflow:ellipsis}
+.site-choices{display:flex;flex-wrap:wrap;gap:8px}
+.site-choices button,#matches span,.versions button,.targets button,#detail h2,.metrics b{
+ overflow:hidden;white-space:nowrap;text-overflow:ellipsis;max-width:100%
+}
+#matches small{flex:none;margin-left:6px}
+#detail .choice{display:flex;align-items:center;gap:10px;font-size:12px;color:var(--sub);padding:3px 0;clear:both}
+.choice select{flex:1;min-width:0;font-size:12px;padding:4px 8px;color:var(--ink);text-overflow:ellipsis}
+#detail .versions,#detail .targets{flex-wrap:nowrap;clear:both}
+.versions button,.targets button,.metrics div{min-width:0}
+.targets button{border:0;background:none;padding:2px 6px}
+#detail .cover + h2 small{display:block;margin:2px 0 0;overflow:hidden;text-overflow:ellipsis}
+#detail:has(.choice) .cover{float:right;width:76px;height:52px;margin:6px 0 5px 7px}
+#detail:has(.choice) h2{font-size:18px}
+#detail:has(.choice) .metrics{margin:7px 0}
+#detail .sub{overflow-wrap:anywhere}
+
+@supports (appearance:base-select) {
+ #mode, #mode::picker(select) { appearance:base-select; }
+ #mode { align-items:center; gap:10px; }
+ #mode::picker(select) { border:1px solid var(--line-strong); border-radius:8px; background:var(--card);
+   color:var(--ink); padding:4px; box-shadow:0 6px 24px #0006; max-width:280px; font-size:13px; }
+ #mode option { border-radius:5px; padding:6px 10px; overflow-wrap:anywhere; }
+ #mode option:checked { color:var(--teal); }
+ #mode option:hover { background:var(--selected); }
 }

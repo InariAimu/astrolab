@@ -96,10 +96,29 @@ impl Service {
             if !seen.insert(&m.key) {
                 return Err((StatusCode::BAD_REQUEST, "同一批次不能重复修改记录".into()));
             }
-            if let Some(v) = &m.value {
-                for name in blob_names(&m.key, v).map_err(|e| (StatusCode::BAD_REQUEST, e))? {
-                    if !self.root.join("blobs").join(name).is_file() {
-                        return Err((StatusCode::CONFLICT, "作品文件尚未上传完成".into()));
+            if let Some(work) = m.value.as_ref().filter(|_| m.key.starts_with("works/")) {
+                for im in std::iter::once(work).chain(work["variants"].as_array().unwrap()) {
+                    // validate_entity already checked the content-addressed path.
+                    let name = blob_name(im["path"].as_str().unwrap())
+                        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+                    let meta = self
+                        .root
+                        .join("blobs")
+                        .join(name)
+                        .metadata()
+                        .ok()
+                        .filter(|m| m.is_file())
+                        .ok_or_else(|| (StatusCode::CONFLICT, "作品文件尚未上传完成".to_owned()))?;
+                    if im["bytes"] != meta.len() {
+                        let id = im["src"].as_str().unwrap_or(&m.key[6..]);
+                        return Err((
+                            StatusCode::BAD_REQUEST,
+                            format!(
+                                "版本 {id} bytes={}，应与原图 {} 字节一致",
+                                im["bytes"],
+                                meta.len()
+                            ),
+                        ));
                     }
                 }
             }
@@ -188,8 +207,15 @@ pub fn router(s: Arc<Service>) -> Router {
     let protected = Router::new()
         .route("/v1/push", post(push))
         .route("/v1/changes", get(changes))
-        .route("/v1/blobs/{name}", put(upload).get(download).head(exists))
         .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
+        // Only the streaming byte counter limits blob bodies.
+        .route(
+            "/v1/blobs/{name}",
+            put(upload)
+                .get(download)
+                .head(exists)
+                .layer(DefaultBodyLimit::disable()),
+        )
         .route_layer(middleware::from_fn_with_state(s.clone(), auth));
     Router::new()
         .route("/health", get(health))
@@ -329,7 +355,7 @@ async fn upload(
             digest.update(&chunk);
             file.write_all(&chunk).await.map_err(internal)?;
         }
-        if format!("{:x}", digest.finalize()) != name.split('.').next().unwrap_or("") {
+        if len == 0 || format!("{:x}", digest.finalize()) != name.split('.').next().unwrap_or("") {
             return Err((StatusCode::BAD_REQUEST, "图片哈希校验失败".into()));
         }
         file.sync_all().await.map_err(internal)?;

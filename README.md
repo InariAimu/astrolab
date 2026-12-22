@@ -2,16 +2,18 @@
 
 Windows x64 便携天文摄影档案。启动 AstroLab.exe 即可浏览作品、观测日志和交互星图。仓库仅提供源代码和公共资源，首次启动时图库为空。桌面端使用 Tauri 2、React、TypeScript 和系统 WebView2，SQLite 引擎随程序编译。日常使用无需 Python、Node、Rust、NAS 或常驻服务。
 
-- [使用、备份与 MCP](GUIDE.md)
+- [使用、批量导入、备份与 MCP](GUIDE.md)
 - [自托管 AstroLab Sync](sync/README.md)
 - [数据库表和视图](src-tauri/src/schema.sql)
 - [星图适配代码](public/atlas/app.js) 与 [照片墙](src/PhotoWall.tsx)
 
 ## 数据流
 
-在本机恢复便携包的 data 目录，或用 AstroLab Sync 同步已有图库。空库也可以查看星图并制定观测计划。运行期通过 Tauri 命令和本地文件协议读取数据。星图只内置星表、星历和绘制逻辑，作品、覆盖、计划和机位来自数据库。
+用 `astro import` 按清单导入 PNG 和 WebP，或恢复便携包的 data 目录、用 AstroLab Sync 同步已有图库。空库也可以查看星图并制定观测计划。运行期通过 Tauri 命令和本地文件协议读取数据。星图只内置星表、星历和绘制逻辑，作品、覆盖、计划和拍摄地点来自数据库。
 
-SQLite 按作品组保存完整解算及版本，使用 JSON 视图展开 works、observations、images 和 patches。一个作品组内的像素变换和覆盖网格一起保存、一起同步。收藏与备注按图片版本独立，拍摄设备和观测参数分别记录。可在桌面端或授权本机 Agent 补录拍摄信息。计划按整张清单处理。机位和连接基线单独保存在 local 表。当前记录为作品级和观测时段级，未索引逐帧原片。
+SQLite 按作品组保存完整解算及版本，使用 JSON 视图展开 works、observations、images 和 patches。一个作品组内的像素变换和覆盖网格一起保存、一起同步。作品库支持按作品、目标和观测夜浏览，通过堆叠角标进入组内图集，用胶片带对比版本。多目标作品按实际观测时段统计曝光。星图可切换同目标作品，并按拍摄地点的开阔地、地平线剖面或局部天窗预演可拍时段。
+
+收藏与备注按图片版本独立。可在桌面端或授权本机 Agent 补录设备、地点和观测参数。自托管同步包含拍摄地点和窗口的完整数据，包括私密地点。私密地点的坐标对 MCP 隐藏。默认地点、预演选择、连接基线和导入时附带的原片索引仅保存在本机。
 
 ## 构建
 
@@ -21,7 +23,7 @@ SQLite 按作品组保存完整解算及版本，使用 JSON 视图展开 works�
 npm ci
 npm run build
 cargo build --release --locked --workspace --features astrolab-sync/server
-cargo test --release --locked -p astrolab --test sync
+cargo test --locked --workspace --features astrolab-sync/server
 ```
 
 将 target/release 下的 AstroLab.exe、astro.exe、astrolab-mcp.exe 一起放进一个新文件夹。已有图库可在应用关闭时把 data 目录一起复制到新文件夹，运行下列命令校验。astrolab-sync-server.exe 仅供自托管服务使用。

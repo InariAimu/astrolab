@@ -1,52 +1,78 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-use anyhow::{ensure, Context};
+use anyhow::ensure;
 use astrolab::*;
 use serde_json::{json, Value};
-use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
-use tauri::Manager;
+use tauri::{Emitter, Manager};
+
+mod atlas;
 
 fn err(e: anyhow::Error) -> String {
+    if matches!(
+        e.downcast_ref::<rusqlite::Error>()
+            .and_then(|e| e.sqlite_error_code()),
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+    ) {
+        return "等待本地数据库超时，请稍后重试本次操作。".into();
+    }
     format!("{e:#}")
 }
+
+async fn database_task<T: Send + 'static>(
+    task: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(task)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(err)
+}
+
 fn view_data() -> anyhow::Result<Value> {
     let path = root()?;
     let mut c = db(&path, false)?;
     let c = c.transaction()?;
-    let all = entities(&c)?;
+    let mut all = entities(&c)?;
+    let sync = exchange::info(&c, &all)?;
     let mut prefs = json!({});
     for k in [
-        "site",
-        "origin",
         "layers",
-        "mode",
         "thumbnails",
         "mcp",
         "mcpWrite",
         "defaultDevice",
+        "defaultSite",
+        "selectedSiteId",
+        "selectedWindowId",
+        "sitesRevision",
         "captureRevision",
+        "worksRevision",
     ] {
         prefs[k] = local(&c, k)?;
+    }
+    let stats = stats(&c)?;
+    c.commit()?;
+    for (key, work) in &mut all {
+        if key.starts_with("works/") {
+            *work = brief(work.take());
+        }
     }
     let cmd = std::env::current_exe()?.with_file_name("astrolab-mcp.exe");
     let config = format!("[mcp_servers.astrolab]\ncommand = {}", json!(cmd));
     Ok(
-        json!({"root":path,"config":config,"entities":all,"observationIds":capture::observation_ids(&all),"stats":stats(&c)?,"prefs":prefs,"sync":exchange::info(&c,&all)?}),
+        json!({"catalog":catalog(),"root":path,"config":config,"entities":all,"observationIds":capture::observation_ids(&all),"stats":stats,"prefs":prefs,"sync":sync}),
     )
 }
 #[tauri::command]
-fn capture_revision() -> Result<Value, String> {
-    root()
-        .and_then(|path| local(&db(&path, true)?, "captureRevision"))
-        .map_err(err)
+async fn capture_revision() -> Result<Value, String> {
+    database_task(|| local(&db(&root()?, true)?, "captureRevision")).await
 }
 #[tauri::command]
-fn library() -> Result<Value, String> {
-    view_data().map_err(err)
+async fn library() -> Result<Value, String> {
+    database_task(view_data).await
 }
 #[tauri::command]
-fn save(key: String, value: Value) -> Result<(), String> {
-    (|| update(&mut db(&root()?, false)?, &key, value))().map_err(err)
+async fn save(key: String, value: Value) -> Result<(), String> {
+    database_task(move || update(&mut db(&root()?, false)?, &key, value)).await
 }
 #[tauri::command]
 async fn export_original(window: tauri::Window, id: String) -> Result<bool, String> {
@@ -57,29 +83,18 @@ async fn export_original(window: tauri::Window, id: String) -> Result<bool, Stri
             db(&root, true)?.query_row("SELECT path FROM images WHERE id=?1", [&id], |row| {
                 row.get(0)
             })?;
-        let (bytes, _) = read_original(&root, &rel)?;
+        let ext = media::extension(&rel)?;
+        let format = if ext == "webp" { "WebP" } else { "PNG" };
         let Some(dest) = rfd::FileDialog::new()
             .set_parent(&window)
             .set_title("导出原图")
-            .set_file_name(format!("{id}.png"))
-            .add_filter("PNG 原图", &["png"])
+            .set_file_name(format!("{id}.{ext}"))
+            .add_filter(format!("{format} 原图"), &[ext])
             .save_file()
         else {
             return Ok(false);
         };
-        let dir = dest.parent().context("导出路径无效")?.canonicalize()?;
-        ensure!(
-            !dir.starts_with(root.canonicalize()?),
-            "请选择图库数据目录以外的位置"
-        );
-        ensure!(
-            dest.extension()
-                .is_some_and(|s| s.eq_ignore_ascii_case("png")),
-            "请使用 .png 扩展名"
-        );
-        let mut file = tempfile::NamedTempFile::new_in(dir)?;
-        file.write_all(&bytes)?;
-        file.persist(dest)?;
+        media::export(&root, &rel, &dest)?;
         Ok(true)
     })
     .await
@@ -95,10 +110,8 @@ async fn check_library() -> Result<Value, String> {
     .map_err(|e| e.to_string())?
 }
 #[tauri::command]
-fn save_sync_config(config: exchange::SyncConfig, token: String) -> Result<(), String> {
-    root()
-        .and_then(|r| exchange::save_config(&r, config, &token))
-        .map_err(err)
+async fn save_sync_config(config: exchange::SyncConfig, token: String) -> Result<(), String> {
+    database_task(move || exchange::save_config(&root()?, config, &token)).await
 }
 #[tauri::command]
 async fn sync_now(
@@ -123,20 +136,20 @@ async fn sync_now(
         .map_err(err)
 }
 #[tauri::command]
-fn resolve_conflict(key: String, remote: bool) -> Result<(), String> {
-    root()
-        .and_then(|r| exchange::resolve(&r, &key, remote))
-        .map_err(err)
+async fn resolve_conflict(key: String, remote: bool) -> Result<(), String> {
+    database_task(move || exchange::resolve(&root()?, &key, remote)).await
 }
 #[tauri::command]
-fn compare_conflict(key: String) -> Result<Value, String> {
-    root()
-        .and_then(|r| exchange::compare(&db(&r, true)?, &key))
-        .map_err(err)
+async fn compare_conflict(key: String) -> Result<Value, String> {
+    database_task(move || exchange::compare(&db(&root()?, true)?, &key)).await
 }
 fn main() {
     tauri::Builder::default()
         .setup(|app| {
+            let handle = app.handle().clone();
+            on_database_wait(move || {
+                let _ = handle.emit("database-wait", ());
+            });
             let dir = root()?;
             std::fs::create_dir_all(dir.join("assets"))?;
             app.asset_protocol_scope()
@@ -159,6 +172,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             library,
+            atlas::sky_preview,
+            atlas::sky_grid,
             capture_revision,
             save,
             export_original,

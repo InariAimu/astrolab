@@ -159,7 +159,7 @@ export function SyncSettings({ view, sync }: { view: View; sync: GallerySync }) 
   }
   return <>
     <h2><Cloud /> AstroLab Sync</h2>
-    <p>同步作品原图、解算、拍摄设备、观测参数、收藏、备注及补拍计划。机位、MCP 权限和连接凭据只保留在本机。</p>
+    <p>同步作品原图、解算、拍摄设备、地点（含私密坐标与窗口）、观测参数、收藏、备注、补拍建议及拍摄计划（含目标曝光和完成状态）。默认地点、窗口选择、MCP 权限和连接凭据只保留在本机。</p>
     <form onSubmit={(e) => { e.preventDefault(); void save(); }} onChange={() => setNotice('')}>
       <label><input type="checkbox" checked={config.enabled} disabled={sync.busy}
         onChange={(e) => setConfig({ ...config, enabled: e.target.checked })} /> 应用运行时每 5 分钟自动同步</label>

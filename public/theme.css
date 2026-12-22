@@ -2,3 +2,17 @@
   --bg:#1c1c1e; --sidebar:#161618; --subtle:#26262a; --selected:#323238; --canvas:#252527; --card:#222225;
   --line:#35353c; --line-strong:#4a4a52; --text:#e4e4e7; --text-2:#aeafb7; --text-3:#9797a2;
 }
+site-coordinates {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px 12px;
+  align-items: start;
+  font-variant-numeric: tabular-nums;
+}
+site-coordinates label { display: grid; min-width: 0; }
+site-coordinates input { min-width: 0; }
+site-coordinates label small { color: #89d4c5; font-size: 12px; overflow-wrap: anywhere; }
+site-coordinates label small:empty { display: none; }
+site-coordinates .coordinate-note { grid-column: 1 / -1; color: var(--text-3); font-size: 12px; }
+site-coordinates [aria-invalid] { border-color: #e68f84; }
+site-coordinates [aria-invalid] + small, site-coordinates [data-error] { color: #ffaba1; }

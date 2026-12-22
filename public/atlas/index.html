@@ -34,7 +34,7 @@
 <div id="inspector">
 <div class="tabline"><small>目标详情</small><button id="viewplan">时段 ↓</button><button id="goto">放大定位 ↗</button></div>
 <div id="detail"></div>
-<section class="forecast"><div class="flex"><h3>观测窗口</h3><select id="mode" aria-label="观测条件"><option value="free">开阔地</option><option value="safe">阳台 · 保守</option><option value="wide">阳台 · 扩展</option></select></div>
+<section class="forecast"><div class="flex"><h3>观测窗口</h3><select id="mode" aria-label="观测窗口"></select></div>
 <div id="where"></div><canvas id="chart" height="121" tabindex="0" aria-label="未来二十四小时高度曲线，点击选择时间"></canvas>
 <div class="under"><span>目标高度</span><span>可拍时段</span><span>日照 / 曙暮光</span></div>
 <div id="windows"></div><div id="condition"></div>
@@ -47,7 +47,7 @@
       <span>观测地</span>
       <svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
     </button>
-    <button id="queue" title="查看补拍计划">计划 <b>0</b></button>
+    <button id="queue" title="预演拍摄计划">计划 <b>0</b></button>
     <button id="time" title="设置日期和时间">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
       <time></time>
@@ -60,5 +60,5 @@
 </main>
 <dialog id="modal"><form method="dialog"><button class="close" aria-label="关闭">×</button></form><div id="inside"></div></dialog>
 <div id="toast" hidden></div>
-<script src="astronomy.js"></script><script src="CAT.js"></script><script src="app.js"></script>
+<script src="astronomy.js"></script><script src="CAT.js"></script><script type="module" src="app.js"></script>
 </body></html>

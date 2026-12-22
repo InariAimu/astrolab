@@ -30,20 +30,29 @@ def pack(path, files):
 
 
 def snapshot(source, dest):
-    """Copy works, their assets, capture metadata, equipment and the original observing site into a fresh database."""
+    """Copy works, their assets, capture metadata, equipment and public sites into a fresh database."""
     uri = (source / "astrolab.sqlite3").as_uri() + "?mode=ro"
     (dest / "assets").mkdir()
     with closing(sqlite3.connect(uri, uri=True)) as src, closing(sqlite3.connect(dest / "astrolab.sqlite3")) as db:
         src.execute("BEGIN")
         db.executescript((ROOT / "src-tauri/src/schema.sql").read_text(encoding="utf8"))
-        db.executemany("INSERT INTO entities VALUES (?,?)", src.execute("SELECT key,body FROM entities WHERE key LIKE 'works/%' OR key LIKE 'devices/%' OR key LIKE 'captures/%'"))
-        db.executemany("INSERT INTO local VALUES (?,?)", src.execute("SELECT key,body FROM local WHERE key='origin'"))
+        # Never insert private coordinates, even temporarily (SQLite free pages).
+        public = {key: body for key, body in src.execute("SELECT key,body FROM entities WHERE key LIKE 'sites/%'")
+                  if json.loads(body).get("private") is False}
+        db.executemany("INSERT INTO entities VALUES (?,?)", public.items())
+        db.executemany("INSERT INTO entities VALUES (?,?)", src.execute(
+            "SELECT key,body FROM entities WHERE key LIKE 'works/%' OR key LIKE 'devices/%'"))
+        for key, body in src.execute("SELECT key,body FROM entities WHERE key LIKE 'captures/%'"):
+            capture = json.loads(body)
+            if "sites/" + (capture.get("siteId") or "") not in public:
+                capture.pop("siteId", None)
+            db.execute("INSERT INTO entities VALUES (?,?)", (key, json.dumps(capture, ensure_ascii=False)))
         db.commit()
         paths = [rel for rel, in db.execute("SELECT DISTINCT path FROM images")]
     if not paths:
         raise ValueError("The source gallery is empty")
     for rel in paths:
-        if not re.fullmatch(r"assets/[0-9a-f]{64}\.png", rel) or (source / rel).resolve() != source / rel:
+        if not re.fullmatch(r"assets/[0-9a-f]{64}\.(?:png|webp)", rel) or (source / rel).resolve() != source / rel:
             raise ValueError("Invalid image path")
         shutil.copyfile(source / rel, dest / rel)
     return paths

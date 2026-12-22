@@ -51,7 +51,7 @@ async fn json<T: serde::de::DeserializeOwned>(r: Response) -> Result<T> {
     }
     serde_json::from_slice(&bytes).map_err(|_| "同步服务返回的数据格式无效".into())
 }
-fn local_path(root: &Path, name: &str) -> Result<PathBuf> {
+pub fn local_path(root: &Path, name: &str) -> Result<PathBuf> {
     blob_name(&format!("assets/{name}"))?;
     let dir = root.join("assets");
     let path = dir.join(name);
@@ -71,6 +71,16 @@ fn local_path(root: &Path, name: &str) -> Result<PathBuf> {
     }
     Ok(path)
 }
+pub fn check_batch(sent: &[Mutation]) -> Result<()> {
+    // Bound a whole transaction instead of splitting a session move/delete across requests.
+    if sent.len() > 10000
+        || serde_json::to_vec(&sent).map_err(|e| e.to_string())?.len() > 31 * 1024 * 1024
+    {
+        return Err("单次待同步超过 10000 条或 31 MiB；本地数据保留".into());
+    }
+    Ok(())
+}
+
 pub async fn exchange(
     client: &Client,
     url: &str,
@@ -89,18 +99,13 @@ pub async fn exchange(
         .ok_or("同步服务器缺少身份")?
         .to_string();
     if health["service"] != "astrolab-sync" || health["protocol"] != PROTOCOL {
-        return Err("同步服务器协议不兼容：需要独立的 AstroLab Sync 服务，本机数据已保留".into());
+        return Err(format!("同步服务不兼容，需要 AstroLab Sync 协议 {PROTOCOL}，服务端协议为 {}。请同时升级两端，本机数据已保留", health["protocol"]));
     }
     if !state.server_id.is_empty() && server_id != state.server_id {
         return Err("同步服务器身份发生变化；已暂停同步以保护本地数据，请恢复原服务备份".into());
     }
     let sent = mutations(local, state);
-    // Bound a whole transaction instead of splitting a session move/delete across requests.
-    if sent.len() > 10000
-        || serde_json::to_vec(&sent).map_err(|e| e.to_string())?.len() > 31 * 1024 * 1024
-    {
-        return Err("单次待同步超过 10000 条或 31 MiB；本地数据保留".into());
-    }
+    check_batch(&sent)?;
     let mut uploaded = 0;
     let mut names = BTreeSet::new();
     for m in &sent {
@@ -126,8 +131,8 @@ pub async fn exchange(
             .await
             .map_err(|_| format!("待上传原图缺失：{name}"))?;
         let len = file.metadata().await.map_err(|e| e.to_string())?.len();
-        if len > MAX_BLOB as u64 {
-            return Err("原图超过 128 MiB".into());
+        if !(1..=MAX_BLOB as u64).contains(&len) {
+            return Err(format!("{name} bytes={len}，允许 1..={MAX_BLOB}"));
         }
         let body = stream::try_unfold(file, |mut file| async move {
             use tokio::io::AsyncReadExt;
@@ -218,6 +223,13 @@ pub async fn exchange(
                 let name = name.as_str();
                 let path = local_path(root, name)?;
                 if path.is_file() {
+                    let len = tokio::fs::metadata(&path)
+                        .await
+                        .map_err(|e| e.to_string())?
+                        .len();
+                    if !(1..=MAX_BLOB as u64).contains(&len) {
+                        return Err(format!("{name} bytes={len}，允许 1..={MAX_BLOB}"));
+                    }
                     let existing = tokio::fs::read(&path).await.map_err(|e| e.to_string())?;
                     if hash(&existing) == name.split('.').next().unwrap() {
                         continue;
@@ -252,7 +264,9 @@ pub async fn exchange(
                         digest.update(&b);
                         f.write_all(&b).await.map_err(|e| e.to_string())?;
                     }
-                    if format!("{:x}", digest.finalize()) != name.split('.').next().unwrap() {
+                    if size == 0
+                        || format!("{:x}", digest.finalize()) != name.split('.').next().unwrap()
+                    {
                         return Err("下载图片校验失败".into());
                     }
                     f.sync_all().await.map_err(|e| e.to_string())?;

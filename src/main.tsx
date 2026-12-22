@@ -1,6 +1,8 @@
 import { createRoot } from 'react-dom/client';
+import { createPortal } from 'react-dom';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
   Images,
@@ -14,8 +16,6 @@ import {
   Minus,
   Maximize2,
   X,
-  Layers,
-  Columns3,
   Settings2,
   Terminal,
   Pencil,
@@ -23,7 +23,10 @@ import {
   Check,
   MapPin,
 } from 'lucide-react';
-import PhotoWall, { PreviewSize } from './PhotoWall';
+import { type PreviewSize } from './PhotoWall';
+import { Gallery, GroupView, organize, type Axis, type Depth } from './Gallery';
+import { Sites } from './Sites';
+import { PatchSuggestions, Plans } from './Plans';
 import Settings, { McpStatus } from './Settings';
 import { CaptureEditor, Equipment } from './Equipment';
 import Lightbox from './Lightbox';
@@ -31,7 +34,15 @@ import { SyncStatus, useGallerySync } from './Sync';
 import {
   Library,
   Observation,
+  PlanEdit,
+  PlanItem,
   devices,
+  sites,
+  workTags,
+  targetKey,
+  targetLabel,
+  roles,
+  norm,
   observation,
   Photo,
   Session,
@@ -45,13 +56,13 @@ import {
   time,
   sum,
   statsOf,
-  yearOf,
+  filename,
 } from './data';
 import './studio.css';
 import './style.css';
 import './equipment.css';
 
-type Page = 'library' | 'log' | 'sky' | 'plan' | 'devices' | 'settings' | 'sync' | 'mcp';
+type Page = 'library' | 'log' | 'sky' | 'plan' | 'sites' | 'devices' | 'settings' | 'sync' | 'mcp';
 type Viewer = { id: string; ids: string[]; index: number };
 function viewerFor(id: string, list: string[]): Viewer {
   const ids = [...new Set(list)];
@@ -59,8 +70,30 @@ function viewerFor(id: string, list: string[]): Viewer {
   return index >= 0 ? { id, ids, index } : { id, ids: [id], index: 0 };
 }
 
-const norm = (str: string) => str.toUpperCase().replace(/\s/g, '');
 const win = getCurrentWindow();
+function DatabaseWait() {
+  const [waiting, setWaiting] = useState(false);
+  useEffect(() => {
+    // SQLite sends a pulse on each delayed retry. Overlapping waits share one notice.
+    let timer: number | undefined;
+    const stop = listen('database-wait', () => {
+      setWaiting(true);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => setWaiting(false), 500);
+    });
+    return () => {
+      window.clearTimeout(timer);
+      void stop.then(unlisten => unlisten());
+    };
+  }, []);
+  if (!waiting) return null;
+  const modal = Array.from(document.querySelectorAll('dialog[open]')).at(-1);
+  return createPortal(
+    <div className="toast database-wait" role="status">其他任务正在使用本地数据库，请稍候。应用会自动重试。</div>,
+    modal ?? document.body,
+  );
+}
+
 function App() {
   const [db, setDb] = useState<Library>();
   const [page, setPage] = useState<Page>('library');
@@ -68,13 +101,16 @@ function App() {
   const [search, setSearch] = useState('');
   const [wall, setWall] = useState(true);
   const [size, setSize] = useState<PreviewSize>('large');
-  const [stack, setStack] = useState(true);
+  const [axis, setAxis] = useState<Axis>('work');
+  const [depth, setDepth] = useState<Depth>('cover');
+  const [stackId, setStackId] = useState('');
+  const [siteFilter, setSiteFilter] = useState('');
   const [favs, setFavs] = useState(false);
   const [filter, setFilter] = useState('');
   const [deviceFilter, setDeviceFilter] = useState('');
   const [editing, setEditing] = useState<Observation>();
   const [viewer, setViewer] = useState<Viewer>();
-  const [focus, setFocus] = useState('');
+  const [focus, setFocus] = useState<string | PlanItem | null>('');
   const [message, setMessage] = useState('');
   const [drafts, setDrafts] = useState(() => new Map<string, string>());
   const input = useRef<HTMLInputElement>(null);
@@ -86,12 +122,20 @@ function App() {
     if (id === counter.current) setDb(lib);
   }, []);
   const report = (e: unknown) => setMessage(String(e));
+  const editPlan = useCallback((change: PlanEdit) => {
+    void persist('planEdit', change).then(refresh).catch(report);
+  }, [refresh]);
+  useEffect(() => {
+    // Refresh the live sky after a lightbox edit or remote sync without
+    // remounting it and losing the selected field, time and temporary site.
+    if (db) frame.current?.contentWindow?.postMessage({ type: 'plans', items: queue(db) }, location.origin);
+  }, [db]);
   const sync = useGallerySync(db?.sync, refresh);
   useEffect(() => {
     void refresh().catch(report);
   }, [refresh]);
   useEffect(() => {
-    if (!db || !db.prefs.mcpWrite || db.prefs.mcp === false) return;
+    if (!db) return;
     let active = true;
     const check = () => {
       if (document.hidden) return;
@@ -110,22 +154,34 @@ function App() {
   useEffect(() => {
     function receive(e: MessageEvent) {
       if (!frame.current || e.origin !== location.origin || e.source !== frame.current.contentWindow) return;
+      if (e.data?.type === 'skyData' && e.ports[0]) {
+        const port = e.ports[0];
+        const { path, edge, refresh, work, id } = e.data;
+        const result = e.data.grid
+          ? invoke<ArrayBuffer>('sky_grid', { work, id, path })
+          : invoke<ArrayBuffer>('sky_preview', { path, edge, refresh });
+        void result.then(bytes => port.postMessage(bytes, [bytes]))
+          .catch(error => port.postMessage(String(error)))
+          .finally(() => port.close());
+        return;
+      }
       if (e.data?.type === 'viewPhoto') {
         const { id, ids } = e.data;
         if (typeof id === 'string' && Array.isArray(ids) && ids.every((v) => typeof v === 'string'))
           setViewer(viewerFor(id, ids));
         return;
       }
+      if (e.data?.type === 'manageSites') return go('sites');
+      if (e.data?.type === 'managePlans') return go('plan');
+      if (e.data?.type === 'planEdit') return editPlan(e.data.change);
       if (e.data?.type !== 'setting') return;
       const { key, value } = e.data;
-      if (!['layers', 'mode', 'site', 'queue'].includes(key)) return;
-      void (key === 'queue' ? persist('plans/queue', { id: 'queue', items: value }) : persist(key, value))
-        .then(refresh)
-        .catch(report);
+      if (!['layers', 'skySelection'].includes(key)) return;
+      void persist(key, value).then(refresh).catch(report);
     }
     window.addEventListener('message', receive);
     return () => window.removeEventListener('message', receive);
-  }, [refresh]);
+  }, [refresh, editPlan]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (viewer || document.querySelector('dialog[open]')) return;
@@ -138,7 +194,7 @@ function App() {
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
   }, [viewer]);
-  function go(to: Page, yr = '', id = '') {
+  function go(to: Page, yr = '', id: string | PlanItem | null = '') {
     setPage(to);
     setYear(yr);
     setViewer(undefined);
@@ -146,56 +202,43 @@ function App() {
     setFavs(false);
     setFilter('');
     setDeviceFilter('');
+    setSiteFilter('');
+    setStackId('');
     setFocus(id);
   }
   const works = db ? workList(db) : [];
   const years = [...new Set(works.flatMap((w) => w.times.map((t) => t[0].slice(0, 4))))].sort().reverse();
+  const places = db ? sites(db) : [];
   const equipment = db ? devices(db) : [];
   const defaultDevice = equipment.find((d) => d.active && d.id === db?.prefs.defaultDevice);
   const observations = db ? works.flatMap((w) => w.times.map((_, slot) => observation(db, w, slot))) : [];
-  const rows = observations.filter(({ t, device }) =>
+  const rows = observations.filter(({ t, device, site }) =>
     t[0].startsWith(year) && (!filter || t[4] === filter) &&
+    (!siteFilter || (siteFilter === '?' ? !site : site?.id === siteFilter)) &&
     (!deviceFilter || (deviceFilter === '?' ? !device : device?.id === deviceFilter)));
-  const sessionText = ({ t, device, capture }: Observation) =>
-    [t.join(' '), device?.name, device?.manufacturer, capture?.note].join(' ');
+  const sessionText = ({ t, device, capture, site }: Observation) =>
+    [t.join(' '), device?.name, device?.manufacturer, site?.name, capture?.note].join(' ');
   const keyword = norm(search);
   const matches = (v: string) => norm(v).includes(keyword);
   const groupText = (w: (typeof works)[number]) =>
-    [
-      w.id,
-      w.name,
-      w.id === 'M52'
-        ? 'NGC7635 气泡星云'
-        : w.id === 'NGC281'
-          ? 'NGC281W'
-          : w.id === 'V743'
-            ? 'V743 Cassiopeiae'
-            : '',
-    ].join(' ');
-  const gallery = db
-    ? works.flatMap((w) => {
-        const sessions = rows.filter((r) => r.w.id === w.id);
-        if (!sessions.length) return [];
-        const groupMatch = matches(groupText(w)) || sessions.some((r) => matches(sessionText(r)));
-        const visible = photos(db, w).filter(
-          (p) =>
-            (!favs || p.mark.favorite) &&
-            (groupMatch || matches([p.id, p.im.label, p.mark.note].join(' '))) &&
-            (!year || !p.im.src || p.id.includes(year)) &&
-            (!deviceFilter || !p.im.src || sessions.some(({ t }) =>
-              p.id.startsWith(t[6] + '_') && p.id.includes(t[0].slice(0, 4)))) &&
-            (!filter || p.id !== 'NGC7635_20231114' || filter === 'LP'),
-        );
-        return stack ? visible.slice(0, 1) : visible;
-      })
-    : [];
+    [w.id, w.name, ...workTags(db!, w).flatMap(tag => db!.catalog[tag] ?? [tag])].join(' ');
+  const group = page === 'library' && works.find(w => w.id === stackId);
+  const sets = db && page === 'library' && !group ? works.flatMap(work => {
+    const sessions = rows.filter(r => r.w.id === work.id);
+    if (!sessions.length) return [];
+    const match = matches(groupText(work)) || sessions.some(r => matches(sessionText(r)));
+    const visible = photos(db, work).filter(p => (!favs || p.mark.favorite) &&
+      (match || matches([p.id, p.im.label, p.im.group, p.mark.note].join(' '))));
+    return visible.length ? [{ work, sessions, visible }] : [];
+  }) : [];
+  const gallery = organize(db!, sets, axis, depth);
   const logs = rows
     .filter((r) => matches(groupText(r.w) + ' ' + sessionText(r)))
     .sort((a, b) => b.t[0].localeCompare(a.t[0]));
   const logIds = db && page === 'log'
     ? logs.map(({ w, t }) => {
         const versions = photos(db, w);
-        return (versions.find((p) => p.id.startsWith(t[6] + '_') && p.id.includes(t[0].slice(0, 4))) ?? versions[0]).id;
+        return (versions.find(p => p.im.targets.length === 1 && targetKey(db, p.im.targets[0]) === targetKey(db, t[6])) ?? versions[0]).id;
       })
     : [];
   const selected = db && viewer && works.flatMap((w) => photos(db, w)).find((p) => p.id === viewer.id);
@@ -213,45 +256,13 @@ function App() {
       });
     }
   }
-  function render(p: Photo) {
-    const w = p.work;
-    const badge = w.variants.length && stack;
-    return (
-      <article className={'asset-card ' + (p.mark.favorite ? 'has-favorite' : '')} key={p.id}>
-        <button
-          className="asset-main"
-          title={label(p.id) + ' · ' + w.name + ' · ' + statsOf(p)}
-          onClick={() => setViewer(viewerFor(p.id, gallery.map((photo) => photo.id)))}
-        >
-          <div className="asset-frame">
-            <img src={p.url} alt={p.id} />
-          </div>
-          <div className="asset-title">
-            <strong>{label(p.im.src?.startsWith('NGC7635') ? 'NGC7635' : w.id)}</strong>{' '}
-            {p.im.label || w.name}
-            {!wall && (
-              <small>
-                {yearOf(w)} · {statsOf(p)}
-              </small>
-            )}
-          </div>
-        </button>
-        {!!badge && (
-          <span className="version-badge">
-            <Layers />
-            {w.variants.length + 1}
-          </span>
-        )}
-        <button
-          aria-label={'收藏 ' + p.id}
-          title="收藏"
-          className={'favorite-button ' + (p.mark.favorite ? 'is-favorite' : '')}
-          onClick={() => mark(p, { favorite: !p.mark.favorite }).catch(report)}
-        >
-          <Heart fill={p.mark.favorite ? 'currentColor' : 'none'} />
-        </button>
-      </article>
-    );
+  const actions = {
+    open: (id: string, ids: string[]) => setViewer(viewerFor(id, ids)),
+    favorite: (p: Photo) => mark(p, { favorite: !p.mark.favorite }).catch(report),
+  };
+  const versions = selected && db ? photos(db, selected.work).filter(p => !group || viewer?.ids.includes(p.id)) : [];
+  function choose(id: string) {
+    if (viewer) setViewer(viewerFor(id, viewer.ids.includes(id) ? viewer.ids : versions.map(p => p.id)));
   }
   const nav = (id: Page, title: string, Icon: typeof Images, num?: number, yr = '') => (
     <button
@@ -266,16 +277,18 @@ function App() {
   );
   const pages: Page[] = ['library', 'log'];
   const log = page === 'log';
-  const inSky = page === 'sky' || page === 'plan';
+  const inSky = page === 'sky';
   const push = () => {
     if (db)
       frame.current?.contentWindow?.postMessage(
         {
           type: 'init',
           works: astroView(db),
+          sites: places.filter(s => s.active),
+          catalog: db.catalog,
           prefs: { ...db.prefs, queue: queue(db) },
           focus,
-          showQueue: page === 'plan',
+          showQueue: focus === null,
         },
         location.origin,
       );
@@ -313,8 +326,9 @@ function App() {
               {nav('library', '作品库', Images, db.stats.images)}
               {nav('sky', '星图', Orbit)}
               {nav('log', '观测日志', CalendarDays, db.stats.sessions)}
-              {nav('plan', '补拍计划', CalendarClock, queue(db).length)}
+              {nav('plan', '拍摄计划', CalendarClock, queue(db).filter(q => !q.completed).length)}
               {nav('devices', '拍摄设备', Telescope, equipment.length)}
+              {nav('sites', '拍摄地点', MapPin, places.length)}
               <div className="section-label">拍摄年份</div>
               {years.map((y) =>
                 nav(
@@ -343,7 +357,8 @@ function App() {
             </div>
           </aside>
           <main inert={!!selected}>
-            {pages.includes(page) && (
+            {group && <GroupView {...actions} db={db} work={group} close={() => setStackId('')} />}
+            {pages.includes(page) && !group && (
               <>
                 <div className="page-header">
                   <div className="bar">
@@ -351,7 +366,7 @@ function App() {
                     <small>
                       {log
                         ? logs.length + ' 段 · ' + time(sum(entries))
-                        : gallery.length + (stack ? ' 组' : ' 张') + ' · 共 ' + db.stats.images + ' 张图片'}
+                        : gallery.ids.length + ' 张 · ' + time(gallery.seconds) + ' · 全库 ' + db.stats.images + ' 张'}
                     </small>
                   </div>
                   <button className="button primary" onClick={() => go('sky')}>
@@ -378,6 +393,11 @@ function App() {
                       {equipment.map((d) => <option key={d.id} value={d.id}>{d.name}{d.active ? '' : '（已停用）'}</option>)}
                       <option value="?">未指定设备</option>
                     </select>
+                    {log && <select className="device-filter" aria-label="拍摄地点" value={siteFilter} onChange={e => setSiteFilter(e.target.value)}>
+                      <option value="">全部地点</option>
+                      {places.map(s => <option key={s.id} value={s.id}>{s.name}{s.active ? '' : '（已停用）'}</option>)}
+                      <option value="?">未指定地点</option>
+                    </select>}
                     <select aria-label="滤镜" value={filter} onChange={(e) => setFilter(e.target.value)}>
                       <option value="">全部滤镜</option>
                       {[...new Set(works.flatMap((w) => w.times.map((t) => t[4])))].map((f) => (
@@ -386,6 +406,12 @@ function App() {
                     </select>
                     {!log && (
                       <>
+                        <select aria-label="组织方式" value={axis} onChange={e => setAxis(e.target.value as Axis)}>
+                          <option value="work">按作品</option><option value="target">按目标</option><option value="date">按拍摄日期</option>
+                        </select>
+                        <select aria-label="展示层级" value={depth} onChange={e => setDepth(e.target.value as Depth)}>
+                          <option value="cover">仅封面</option><option value="featured">精选成片</option><option value="all">全部图片</option>
+                        </select>
                         <select
                           aria-label="视图"
                           value={wall ? 'wall' : 'cards'}
@@ -404,24 +430,6 @@ function App() {
                           <option value="xlarge">大</option>
                         </select>
                         <div className="seg">
-                          <button
-                            aria-label="展开版本"
-                            title="展开全部版本"
-                            aria-pressed={!stack}
-                            onClick={() => setStack(false)}
-                          >
-                            <Columns3 />
-                          </button>
-                          <button
-                            aria-label="合并版本"
-                            title="同一目标合并显示"
-                            aria-pressed={stack}
-                            onClick={() => setStack(true)}
-                          >
-                            <Layers />
-                          </button>
-                        </div>
-                        <div className="seg">
                           <button aria-pressed={!favs} onClick={() => setFavs(false)}>
                             全部
                           </button>
@@ -432,7 +440,7 @@ function App() {
                       </>
                     )}
                   </div>
-                  {!(log ? logs : gallery).length ? (
+                  {!(log ? logs : gallery.ids).length ? (
                     <p className="empty">
                       {works.length
                         ? '未找到匹配的记录'
@@ -442,7 +450,7 @@ function App() {
                     <table>
                       <thead>
                         <tr>
-                          {['日期 · 北京时间', '拍摄时段', '目标', '拍摄设备', '环境温度', '滤镜', '入选 / 收到', '有效曝光', ''].map(
+                          {['日期 · 北京时间', '拍摄时段', '目标', '拍摄设备', '拍摄地点', '环境温度', '滤镜', '入选 / 收到', '有效曝光', ''].map(
                             (h) => (
                               <th key={h}>{h}</th>
                             ),
@@ -450,7 +458,7 @@ function App() {
                         </tr>
                       </thead>
                       <tbody>
-                        {logs.map(({ id, t, device, capture }, i) => (
+                        {logs.map(({ id, t, device, capture, site }, i) => (
                           <tr
                             key={id}
                             onClick={() => setViewer(viewerFor(logIds[i], logIds))}
@@ -462,6 +470,7 @@ function App() {
                             </td>
                             <td>{label(t[6])}</td>
                             <td><span className="device-name" title={device?.name}>{device?.name || '—'}</span></td>
+                            <td><span className="device-name" title={site?.name}>{site?.name || '—'}</span></td>
                             <td>{capture?.ambientC != null ? capture.ambientC + ' °C' : '—'}</td>
                             <td>{t[4]}</td>
                             <td>
@@ -476,26 +485,30 @@ function App() {
                         ))}
                       </tbody>
                     </table>
-                  ) : wall ? (
-                    <PhotoWall items={gallery} size={size} renderItem={render} />
                   ) : (
-                    <div className={'cards ' + size}>{gallery.map(render)}</div>
+                    <Gallery {...actions} gallery={gallery} axis={axis} wall={wall} size={size} stack={w => setStackId(w.id)} />
                   )}
                 </div>
               </>
             )}
             {inSky && (
-              <iframe title="星图" ref={frame} key={page + focus + sync.skyRevision} onLoad={push} src="/atlas/index.html" />
+              <iframe title="星图" ref={frame} key={[sync.skyRevision, db.prefs.worksRevision, db.prefs.sitesRevision].join(':')} onLoad={push} src="/atlas/index.html" />
             )}
+            {page === 'plan' && <Plans db={db} edit={editPlan} sky={item => go('sky', '', item)}
+              preview={() => go('sky', '', null)} view={id => actions.open(id, [id])} />}
             {page === 'devices' && <Equipment db={db} rows={observations} refresh={refresh} report={report}
               viewLog={(id) => { go('log'); setDeviceFilter(id); }} />}
-            {!inSky && page !== 'devices' && !pages.includes(page) && (
+            {page === 'sites' && <Sites db={db} rows={observations} refresh={refresh} report={report}
+              viewLog={id => { go('log'); setSiteFilter(id); }} />}
+            {!inSky && page !== 'plan' && page !== 'sites' && page !== 'devices' && !pages.includes(page) && (
               <Settings key={page} mode={page} sync={sync} db={db} refresh={refresh} report={report} />
             )}
           </main>
           {selected && viewer && (
             <Lightbox
               photo={selected}
+              versions={versions}
+              choose={choose}
               index={viewer.index}
               count={viewer.ids.length}
               initialDetails={!inSky}
@@ -507,21 +520,15 @@ function App() {
               }}
             >
               <section className="metadata" key={selected.id}>
-                <div className="versions">
-                  {photos(db, selected.work).map((p) => (
-                    <button
-                      key={p.id}
-                      aria-pressed={p.id === selected.id}
-                      onClick={() => {
-                        const index = viewer.ids.indexOf(p.id);
-                        setViewer({ ...viewer, id: p.id, index: index < 0 ? viewer.index : index });
-                      }}
-                    >
-                      {p.im.label || '主图'}
-                    </button>
-                  ))}
+                <div className="bar version-info">
+                  <span>{roles[selected.im.role]}</span>
+                  {selected.im.group && <small>{selected.im.group}</small>}
+                  {versions.length > 1 && <select aria-label="当前版本" value={selected.id} onChange={e => choose(e.target.value)}>
+                    {versions.map(p => <option key={p.id} value={p.id}>{p.im.label || '主图'}</option>)}
+                  </select>}
                 </div>
-                <p className="mono">{selected.id}.png</p>
+                <p>{targetLabel(selected.im.targets)}</p>
+                <p className="mono">{filename(selected)}</p>
                 <h1>{statsOf(selected)}</h1>
                 <p>
                   {selected.im.frames ?? selected.work.times.reduce((n, r) => n + r[2], 0)} 帧 ×{' '}
@@ -538,31 +545,20 @@ function App() {
                 <p>切平面中心 {selected.im.sky.map((n) => n.toFixed(5) + '°').join(' / ')}</p>
                 <h2>全组拍摄记录 · 北京时间</h2>
                 {observations.filter((r) => r.w.id === selected.work.id).map((row) => {
-                  const { t, capture, device } = row;
+                  const { t, capture, device, site } = row;
                   return (
                     <button className="capture-row" key={row.id} onClick={() => setEditing(row)} title="查看设备说明和编辑拍摄参数">
                       <span className="session">
-                        <span>{t[0].replace('T', ' ').slice(0, 16)} · {t[4]}{selected.work.id === 'M52' ? ' ' + t[6] : ''}</span>
+                        <span>{t[0].replace('T', ' ').slice(0, 16)} · {t[4]} · {label(t[6])}</span>
                         <strong>{time(t[5])}</strong>
                       </span>
                       <small><span className="device-name">{device?.name || '未指定设备'}</span>
+                        {site && <span className="device-name">{site.name}</span>}
                         {capture?.ambientC != null && <span>{capture.ambientC} °C</span>}<Pencil /></small>
                     </button>
                   );
                 })}
-                {selected.work.patches && (
-                  <>
-                    <h2>建议补拍</h2>
-                    {selected.work.patches.map((p) => (
-                      <div className="session" key={p.id}>
-                        <span>
-                          {p.id} · {p.name}
-                        </span>
-                        <strong>{time(p.goal)}</strong>
-                      </div>
-                    ))}
-                  </>
-                )}
+                <PatchSuggestions db={db!} work={selected.work} edit={editPlan} open={() => go('plan')} />
                 <div className="bar actions">
                   <button className="button primary" onClick={() => locatePhoto(selected.id)}>
                     <MapPin /> 星图定位
@@ -592,7 +588,7 @@ function App() {
                 </button>
                 <details>
                   <summary>SHA-256</summary>
-                  <code>{selected.im.path.slice(7, -4)}</code>
+                  <code>{selected.im.path.slice(7, 71)}</code>
                 </details>
               </section>
             </Lightbox>
@@ -602,6 +598,7 @@ function App() {
       ) : (
         <p className="empty">正在打开本地数据库…</p>
       )}
+      <DatabaseWait />
       {message && (
         <button className="toast" role="alert" onClick={() => setMessage('')}>
           {message} <X />

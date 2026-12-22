@@ -1,7 +1,7 @@
 CREATE TABLE IF NOT EXISTS entities (
   key TEXT PRIMARY KEY, body TEXT NOT NULL CHECK(json_valid(body)),
   CHECK (key IN ('works/'||json_extract(body,'$.id'),'marks/'||json_extract(body,'$.id'),
-                 'devices/'||json_extract(body,'$.id'),'captures/'||json_extract(body,'$.id'),'plans/queue'))
+                 'devices/'||json_extract(body,'$.id'),'sites/'||json_extract(body,'$.id'),'captures/'||json_extract(body,'$.id'),'plans/queue'))
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS local (key TEXT PRIMARY KEY, body TEXT NOT NULL CHECK(json_valid(body))) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS imports (
@@ -20,6 +20,8 @@ CREATE VIEW IF NOT EXISTS images AS
  WITH versions AS (SELECT id work_id,id,0 ordinal,body item FROM works UNION ALL
  SELECT w.id,v.value->>'$.src',v.key+1,v.value FROM works w,json_each(w.body,'$.variants') v)
  SELECT work_id,id,ordinal,coalesce(item->>'$.label','主图') label,
+ coalesce(item->>'$.role',CASE ordinal WHEN 0 THEN 'featured' ELSE 'variant' END) image_role,
+ item->>'$.group' image_group,coalesce(item->>'$.mainTargets',item->>'$.targets') targets_json,
  item->>'$.path' path,substr(item->>'$.path',8,64) sha256,item->>'$.bytes' bytes,
  item->>'$.size[0]' width,item->>'$.size[1]' height,item->>'$.solution' solution,
  item->>'$.sky[0]' ra_deg,item->>'$.sky[1]' dec_deg,item->>'$.matrix' matrix_json,
@@ -32,9 +34,11 @@ CREATE VIEW IF NOT EXISTS patches AS
  FROM works w,json_each(w.body,'$.patches') p;
 CREATE VIEW IF NOT EXISTS capture_details AS
  SELECT o.*, c.body->>'$.id' capture_id, c.body->>'$.deviceId' device_id, d.body->>'$.name' device_name,
+ c.body->>'$.siteId' site_id, s.body->>'$.name' site_name,
  c.body->>'$.ambientC' ambient_c, c.body->>'$.sensorC' sensor_c, c.body->>'$.humidity' humidity,
  c.body->>'$.gain' gain, c.body->>'$.note' note
  FROM observations o LEFT JOIN entities c ON c.key LIKE 'captures/%'
  AND c.body->>'$.workId'=o.work_id AND (c.body->>'$.start')||'+08:00'=o.start_iso AND c.body->>'$.target'=o.target
- LEFT JOIN entities d ON d.key='devices/'||(c.body->>'$.deviceId');
-PRAGMA user_version=2;
+ LEFT JOIN entities d ON d.key='devices/'||(c.body->>'$.deviceId')
+ LEFT JOIN entities s ON s.key='sites/'||(c.body->>'$.siteId');
+PRAGMA user_version=3;

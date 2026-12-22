@@ -10,8 +10,11 @@ pub mod client;
 #[cfg(feature = "server")]
 pub mod server;
 pub type Result<T> = std::result::Result<T, String>;
-pub const PROTOCOL: u32 = 3;
+pub const PROTOCOL: u32 = 4;
+pub const MAX_PIXELS: u64 = 64 * 1024 * 1024;
 pub const MAX_BLOB: usize = 128 * 1024 * 1024;
+mod depth;
+pub use depth::*;
 mod astro;
 pub use astro::*;
 pub type Entities = BTreeMap<String, Value>;
@@ -52,13 +55,13 @@ pub struct Changes {
     pub more: bool,
     pub records: Vec<Record>,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Conflict {
     pub key: String,
     pub local: Option<Value>,
     pub remote: Option<Value>,
 }
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ClientState {
     pub server_id: String,
@@ -87,7 +90,7 @@ pub fn blob_name(path: &str) -> Result<&str> {
         .strip_prefix("assets/")
         .ok_or("图片路径必须位于 assets/")?;
     let (digest, ext) = name.split_once('.').ok_or("图片路径缺少扩展名")?;
-    if !valid_hash(digest) || ext != "png" {
+    if !valid_hash(digest) || !matches!(ext, "png" | "webp") {
         return Err("无效的图片哈希路径".into());
     }
     Ok(name)

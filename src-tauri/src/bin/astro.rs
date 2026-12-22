@@ -12,6 +12,22 @@ fn main() -> Result<()> {
                 astrolab::stats(&c)?
             }
         }
+        Some("import") => {
+            let (Some(path),Some(mode),None)=(args.next(),args.next(),args.next()) else {
+                bail!("astro import <manifest.json> --dry-run | --apply");
+            };
+            let apply=match mode.to_str() {
+                Some("--dry-run")=>false,
+                Some("--apply")=>true,
+                _=>bail!("astro import <manifest.json> --dry-run | --apply"),
+            };
+            let report=astrolab::import::run(&root,path.as_ref(),apply);
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            if report["issues"] != serde_json::json!([]) || report["conflicts"] != serde_json::json!([]) {
+                bail!("导入未通过，详见 JSON");
+            }
+            return Ok(());
+        }
         Some("sync") => {
             use std::io::{self, Read};
             let remember = match args.next().as_deref().and_then(|a| a.to_str()) {
@@ -36,7 +52,7 @@ fn main() -> Result<()> {
             }
             result
         }
-        _ => bail!("astro [stats | verify | sync [--remember]]"),
+        _ => bail!("astro [stats | verify | import <manifest.json> (--dry-run | --apply) | sync [--remember]]"),
     };
     println!("{}", serde_json::to_string_pretty(&result)?);
     if result["issues"].as_array().is_some_and(|v| !v.is_empty()) {

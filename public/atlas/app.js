@@ -1,7 +1,10 @@
-"use strict";
-// The parent provides a fresh view of SQLite on each mount. No script import.
-function start({works:WORKS,prefs,focus,showQueue}){
-const original=prefs.origin || {lat:0,lon:0,source:'请设置机位',min:30,twilight:-18,eff:70};
+import { geometry } from './windows.js';
+import { AtlasTextures } from './textures.js';
+import './coordinate-fields.js';
+
+// The parent provides a fresh view of SQLite on each mount.
+function start({works:WORKS,sites,catalog,prefs,focus,showQueue}){
+const fallback = {lat:0,lon:0,name:'请设置地点',minAltitude:30,twilight:-18,efficiency:70};
 const years=[...new Set(WORKS.flatMap(o=>o.times.map(t=>t[0].slice(0,4))))].sort().reverse();
 const yearMenu=document.getElementById("year");
 for(const year of years)yearMenu.add(new Option(year,year));
@@ -21,27 +24,48 @@ const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2],cross=(a,b)=>[a[1]*b[2]-a[2]*b[1]
  raDec=v=>{const [x,y]=coords(v);return hms(x)+'  '+hms(y,false)};
 function load(k,def){return prefs[k]??def}
 function save(k,v){prefs[k]=v;parent.postMessage({type:'setting',key:k,value:v},location.origin)}
-let site=load('site',original),live=true,time=new Date(),mode=load('mode','free'),queue=load('queue',[]),observer,space,nowSun,nowMoon,model=[],active,variant=null,shown=WORKS,heat=false,focusPatch=null;
+let site,windowDef,boundary,live=true,time=new Date(),queue=load('queue',[]),observer,space,nowSun,nowMoon,model=[],active,variant=null,shown=WORKS,heat=false,focusPatch=null,target;
+function useSite(next, selectedId) {
+ site=next;
+ const windows=site.windows?.length ? site.windows : [{id:'',name:'开阔地',kind:'open'}];
+ windowDef=windows.find(w=>w.id===selectedId) || windows[0];
+ boundary=geometry(windowDef,site.minAltitude);
+ $('mode').replaceChildren(...windows.map(w=>new Option(w.name,w.id)));
+ $('mode').value=windowDef.id;
+}
+function switchSite(next, id) {
+ useSite(next,id);
+ if(site.id)save('skySelection',{siteId:site.id,windowId:windowDef.id||null});
+ jump(time,live);
+}
+const initial=sites.find(s=>s.id===prefs.selectedSiteId)||sites.find(s=>s.id===prefs.defaultSite)||sites[0]||fallback;
+useSite(initial,initial.id===prefs.selectedSiteId?prefs.selectedWindowId:null);
 // Old releases kept two independent toggles. Prefer the local grid if both were on.
 const {alt,...storedLayers}=load('layers',{});
 const skyLayers={lines:true,labels:true,grid:true,gridMode:'equatorial',horizon:true,window:true,work:true,frame:false,...storedLayers};
 if(alt){skyLayers.grid=true;skyLayers.gridMode='zenith'}
-const names={IC1805:'心脏星云',NGC281:'吃豆人星云',NGC2768:'大熊座星系',NGC2013:'御夫座星野',V743:'仙后座变星',NGC1502:'鹿豹座星团',NGC2403:'鹿豹座星系',M31:'仙女座星系',M33:'三角座星系',M42:'猎户座大星云',M52:'星团与气泡星云',IC434:'马头星云',NGC6888:'新月星云',NGC6946:'烟花星系',NGC7293:'螺旋星云',M20:'三叶星云',M45:'昴星团',M81:'波德星系',M82:'雪茄星系',M51:'涡状星系',M101:'风车星系',M1:'蟹状星云',IC1848:'灵魂星云',NGC7000:'北美星云',NGC1499:'加州星云',M57:'环状星云',M27:'哑铃星云',NGC7635:'气泡星云'};
-const objs=CAT.dso.map(([id,ra,dec,type,m,con,size])=>({id:m||id,other:m?id:'',ra,dec,type,con,size,name:names[m||id]||''}));
-const lookup=new Map;for(let o of objs){lookup.set(o.id,o);if(o.other)lookup.set(o.other,o)}
+const norm=s=>s.toUpperCase().replace(/\s/g,'');
+const canonical=s=>catalog[norm(s)]?.[0]??norm(s);
+const aliasList=s=>catalog[canonical(s)]??[s];
+const objs=CAT.dso.map(([id,ra,dec,type,m,con,size])=>({id:m||id,other:m?id:'',ra,dec,type,con,size,
+ name:aliasList(m||id).find(tag=>/[\u4e00-\u9fff]/.test(tag))||''}));
+const lookup=new Map;
+for(const o of objs){lookup.set(o.id,o);if(o.other)lookup.set(o.other,o)}
+const worksByTarget=new Map;
+const imageTags=(o,im)=>(im===o?o.mainTargets:im.targets)?.map(canonical)??o.targets.map(canonical);
 function rotate(r,p){let m=r.rot;return [0,1,2].map(i=>p[0]*m[0][i]+p[1]*m[1][i]+p[2]*m[2][i])}
 function horiz(p,r=space){let [az,h]=coords(rotate(r,p));return [mod(-az,360),h]}
 function toEq(az,alt){return rotate(A.InverseRotation(space),dir(-az,alt))}
 function body(name,t){let p=A.Equator(name,t,observer,false,true);return dir(15*p.ra,p.dec)}
 function updateTime(){
- observer=new A.Observer(site.lat,site.lon,0);space=A.Rotation_EQJ_HOR(time,observer);nowSun=body('Sun',time);nowMoon=body('Moon',time);
+ observer=new A.Observer(site.lat,site.lon,site.elevationM??0);space=A.Rotation_EQJ_HOR(time,observer);nowSun=body('Sun',time);nowMoon=body('Moon',time);
  const clock=$('time').querySelector('time');
  clock.textContent=stamp(time);clock.dateTime=time.toISOString();
- $('site').querySelector('span').textContent=site.source;
+ $('site').querySelector('span').textContent=site.name;
  $('site').title='观测地 · '+site.lat.toFixed(4)+'°, '+site.lon.toFixed(4)+'°';
- $('now').setAttribute('aria-pressed',String(live));$('mode').value=mode
+ $('now').setAttribute('aria-pressed',String(live))
 }
-function mount(o){
+function mount(o,work){
  const [ra,dec]=o.sky,[w,h]=o.size,m=o.matrix;
  let v=dir(ra,dec),east=dir(ra+90,0),north=cross(v,east);
  o.world=(x,y)=>unit(mix(mix(v,east,(m[0][0]*x+m[1][0]*y+m[2][0])*D),north,(m[0][1]*x+m[1][1]*y+m[2][1])*D));
@@ -51,21 +75,27 @@ function mount(o){
  o.center=o.world((w-1)/2,(h-1)/2);
  o.corners=[[-.5,-.5],[w-.5,-.5],[w-.5,h-.5],[-.5,h-.5]].map(([x,y])=>o.world(x,y));
  o.extent=sep(o.corners[0],o.corners[2]);
- o.img=new Image();o.img.onload=redraw;o.img.src=o.url;
- if(o.depth){o.val=new Uint16Array(Uint8Array.from(atob(o.depth),x=>x.charCodeAt(0)).buffer)}
+ o.work=work;
 }
 for(let o of WORKS){
- let t=lookup.get(o.id);
- o.name=o.name||names[o.id];o.ra=t?.ra??o.sky[0];o.dec=t?.dec??o.sky[1];
- o.frames=o.times.reduce((sum,r)=>sum+r[2],0);o.filters=[...new Set(o.times.map(r=>r[4]))].join(' + ');
- o.since=o.times[0][0].slice(0,4);o.until=o.times.at(-1)[1].slice(0,4);
- mount(o);for(let u of o.variants)mount(u);
+ for(const tag of o.tags){
+  if(!worksByTarget.has(tag))worksByTarget.set(tag,[]);
+  worksByTarget.get(tag).push(o);
+ }
+ const t=lookup.get(o.tags[0]);
+ o.ra=t?.ra??o.sky[0];o.dec=t?.dec??o.sky[1];
+ o.frames??=o.times.reduce((sum,r)=>sum+r[2],0);o.filters=[...new Set(o.times.map(r=>r[4]))].join(' + ');
+ const observed=o.times.flatMap(t=>[t[0].slice(0,4),t[1].slice(0,4)]).sort();
+ o.since=observed[0];o.until=observed.at(-1);
+ mount(o,o.id);for(let u of o.variants){u.seconds??=o.seconds;mount(u,o.id)}
 }
 const dots=CAT.stars.map(([ra,dec,g,ci])=>[...dir(ra,dec),g,ci]);
 const paths=CAT.lines.map(([id,ls])=>[id,ls.map(ps=>ps.map(([a,b])=>dir(a,b)))]);
 const constNames={Cas:'仙后座',Per:'英仙座',Cyg:'天鹅座',UMa:'大熊座',UMi:'小熊座',Ori:'猎户座',And:'仙女座',Tau:'金牛座',Aur:'御夫座',Cep:'仙王座',Cam:'鹿豹座',Tri:'三角座',Lyr:'天琴座',Dra:'天龙座',Gem:'双子座',Peg:'飞马座',Sco:'天蝎座',Leo:'狮子座',Aql:'天鹰座',CMa:'大犬座',Vir:'室女座',Boo:'牧夫座',Sgr:'人马座',Cnc:'巨蟹座',Aqr:'宝瓶座',Psc:'双鱼座',Her:'武仙座',Lac:'蝎虎座'};
 const chinese={Polaris:'北极星',Vega:'织女星',Sirius:'天狼星',Capella:'五车二',Deneb:'天津四',Aldebaran:'毕宿五',Altair:'牛郎星',Betelgeuse:'参宿四',Rigel:'参宿七',Castor:'北河二',Pollux:'北河三',Arcturus:'大角星',Regulus:'轩辕十四',Antares:'心宿二',Procyon:'南河三',Mirfak:'天船三'};
 const cv=$('sphere'),ctx=cv.getContext('2d');
+const textures=new AtlasTextures(redraw);
+window.addEventListener('pagehide',()=>textures.dispose(),{once:true});
 let width,height,F,R,U,K,zoom=71,px=1,drawId=0,hit=[],cursor=null,gesture=null;
 // Keep the camera in the observer's horizontal frame. R is horizontal
 // even at the zenith, where crossing the sightline with "up" is singular.
@@ -98,6 +128,7 @@ function inverse(x,y){
  return F.map((n,i)=>(n*(1-t)+a*R[i]+b*U[i])/(1+t))
 }
 function pan(dx,dy){
+ textures.moving();
  const degreesPerPixel=rad(1/K);
  const azScale=Math.max(Math.cos(viewAlt*D),Math.sin(zoom*D/2)*.6,.015);
  look(viewAz-dx*degreesPerPixel/azScale,viewAlt+(locked?0:dy*degreesPerPixel))
@@ -107,6 +138,7 @@ function resize(){let r=cv.getBoundingClientRect();width=r.width;height=r.height
 function scaleNow(){K=Math.min(width,height)/(4*Math.tan(zoom*D/4))}
 function magnify(g,x=width/2,y=height/2){
  if(!Number.isFinite(g)||g<=0)return;
+ textures.moving();
  const before=horiz(inverse(x,y));
  zoom=clamp(zoom*g,.12,wideLimit());scaleNow();
  if(locked){redraw();return}
@@ -119,15 +151,24 @@ function drawing(o){return o===active&&variant?variant:o}
 function home(){camera(dir(43,56),76)}
 function locate(){
  if(active.patches&&focusPatch){camera(dir(focusPatch.ra,focusPatch.dec),2.55);return}
- if(active.img){let p=drawing(active);camera(p.center,p.extent*1.22);return}
+ if(active.path){let p=drawing(active);camera(p.center,p.extent*1.22);return}
  camera(dir(active.ra,active.dec),6)
 }
-function point(){return focusPatch||(active.id==='M52'&&variant?lookup.get('NGC7635'):active)}
+function point(){
+ if(focusPatch)return focusPatch;
+ if(!active.path)return active;
+ const im=drawing(active);
+ return lookup.get(target)||{id:target,ra:im.sky[0],dec:im.sky[1]}
+}
 function pos(){let t=point();return dir(t.ra,t.dec)}
-function countAt(o,t){
+function countAt(o,t,frame){
  if(!t)return null;
- if(!o.val)return fmt(o.frames*o.seconds)+' · 组估算'
- let [w,h]=o.grid;return fmt(o.val[Math.floor(t[1]*h)*w+Math.floor(t[0]*w)]*o.seconds)
+ if(!o.grid)return fmt(o.frames*o.seconds)+' · 估算'
+ const entry=textures.grid(o,frame?6:undefined);
+ if(entry===null)return '曝光网格不可用';
+ if(!entry){if(!frame)redraw();return '读取曝光中…'}
+ const {values}=entry;
+ let [w,h]=o.grid;return fmt(values[Math.floor(t[1]*h)*w+Math.floor(t[0]*w)]*o.seconds)
 }
 function stroke(pts,color,lw=1,dash=[]){
  ctx.beginPath();let last=null;
@@ -189,14 +230,19 @@ function gridLines(zenith){
   if(top){dotAt(...top,2.5,'#7de5d1');directions.push(['天顶',top[0],top[1]-10,'#7de5d1',12])}
  }
 }
-const sector=[[-30,51],[-25,50],[-21,50],[-15,52],[-7,54],[0,54],[15,55],[22,55],[25,56],[25,65],[15,70],[0,70],[-15,70],[-25,66],[-30,65]];
-const safe=[[-15,56],[15,56],[15,66],[-15,66]];
-function inBalcony(az,h,which){
- const x=mod(az+180,360)-180;if(which==='safe')return Math.abs(x)<=15&&h>=56&&h<=66;
- let inside=false;
- for(let i=0,j=sector.length-1;i<sector.length;j=i++){
- const [a,b]=sector[i],[c,d]=sector[j];if((b>h)!=(d>h)&&x<(c-a)*(h-b)/(d-b)+a)inside=!inside
- }return inside
+function windowBoundary(){
+ const points=[];
+ const outline=boundary.outline;
+ for(let i=1;i<outline.length;i++){
+  const [a,b]=outline[i-1], [c,d]=outline[i];
+  const steps=Math.max(1,Math.ceil(Math.hypot(c-a,d-b)));
+  for(let j=0;j<steps;j++)points.push(toEq(a+(c-a)*j/steps,b+(d-b)*j/steps))
+ }
+ points.push(points[0]);
+ stroke(points,'#7de5d1',1.8,[7,3]);
+ const visible=points.map(p=>project(p)).filter(q=>q&&q[0]>70&&q[0]<width-80&&q[1]>85&&q[1]<height-48);
+ const top=visible.sort((a,b)=>a[1]-b[1])[0];
+ if(top)directions.unshift([windowDef.name,top[0],top[1]-10,'#7de5d1',13]);
 }
 function reference(){
  if(skyLayers.grid)gridLines(skyLayers.gridMode==='zenith');
@@ -209,7 +255,6 @@ function reference(){
  }
  if(skyLayers.horizon){
   stroke(sequence(0,360,1,a=>toEq(a,0)),'#51b8a3a0',1.5);
-  if(mode=='free')stroke(sequence(0,360,1,a=>toEq(a,site.min)),'#60c9ac69',1,[5,6]);
   const compass=['北','东北','东','东南','南','西南','西','西北'];
   for(const [i,name] of compass.entries()){
    const p=project(toEq(i*45,0));
@@ -220,11 +265,7 @@ function reference(){
    directions.push([name,p[0]+dx,p[1]+dy,'#82cdbc',13])
   }
  }
- if(skyLayers.window&&mode!=='free'){
- let q=mode==='wide'?sector:safe;
- stroke(q.flatMap(([x,y],i)=>{let [u,v]=q[(i+1)%q.length];return sequence(0,30,1,n=>toEq(x+(u-x)*n/30,y+(v-y)*n/30))}),'#7de5d1',1.3,[6,3]);
- let t=project(toEq(0,mode==='wide'?71:67));if(t)mapText('阳台窗口',...t,'#7de5d1',12)
- }
+ if(skyLayers.window)windowBoundary();
 }
 const windowPaths=paths;
 function stars(){
@@ -255,27 +296,49 @@ function palette(seconds){
  let t=clamp((seconds-a[i-1])/(a[i]-a[i-1]),0,1);
  return col[i].map((v,j)=>Math.round(v*t+col[i-1][j]*(1-t)))
 }
-function texture(o){
- if(!heat)return o.img;
- if(!o.heatmap){
+function heatOverlay(o,priority){
+ const entry=textures.grid(o,priority);
+ if(!entry)return;
+ if(entry.overlay)return entry.overlay;
+ const values=entry.values;
  let c=document.createElement('canvas'),[w,h]=o.grid||[64,64];c.width=w;c.height=h;
  const g=c.getContext('2d'),u=g.createImageData(w,h);
  for(let i=0;i<w*h;i++){
- const col=palette((o.val?o.val[i]:o.frames)*o.seconds);
- u.data.set([...col.map(x=>o.val?x:Math.round(x*((i%w+Math.floor(i/w))%10<3?.65:.9))),255],4*i)
+ const col=palette((values?values[i]:o.frames)*o.seconds);
+ u.data.set([...col.map(x=>values?x:Math.round(x*((i%w+Math.floor(i/w))%10<3?.65:.9))),255],4*i)
  }g.putImageData(u,0,0);
- const t=document.createElement('canvas'),scale=Math.min(1,1440/Math.max(...o.size));t.width=Math.round(o.size[0]*scale);t.height=Math.round(o.size[1]*scale);
- const a=t.getContext('2d');a.drawImage(o.img,0,0,t.width,t.height);a.globalAlpha=.77;a.drawImage(c,0,0,t.width,t.height);o.heatmap=t
- }return o.heatmap
+ entry.overlay=c;return c
+}
+function cover(o){
+ const canvas=$('coverPhoto');
+ if(!canvas)return;
+ const tex=textures.photo(o,Math.min(512,Math.max(canvas.clientWidth,canvas.clientHeight)*px),4);
+ const source=tex&&tex.width+'x'+tex.height;
+ if(!tex||canvas.dataset.source===source)return;
+ const scale=Math.min(1,512/Math.max(tex.width,tex.height));
+ canvas.width=Math.max(1,Math.round(tex.width*scale));canvas.height=Math.max(1,Math.round(tex.height*scale));
+ canvas.getContext('2d').drawImage(tex,0,0,canvas.width,canvas.height);
+ canvas.dataset.source=source
 }
 function photo(o){
  if(sep(o.center,F)>Math.min(168,zoom*Math.max(width,height)/Math.min(width,height)+o.extent))return;
  let coords=o.corners.map(v=>project(v,120*width));if(!coords.every(Boolean))return;
  const [a,b,c,d]=coords;
  let w=Math.hypot(a[0]-b[0],a[1]-b[1]),h=Math.hypot(a[0]-d[0],a[1]-d[1]);
- if(w<1||!o.img.naturalWidth)return;
+ const pixels=Math.max(w,h)*px;
+ if(pixels<1)return;
+ const outside=margin=>coords.every(([x])=>x< -width*margin)||coords.every(([x])=>x>width*(1+margin))||
+   coords.every(([,y])=>y< -height*margin)||coords.every(([,y])=>y>height*(1+margin));
+ if(outside(0)){
+  if(!outside(.2))textures.photo(o,64,0);
+  return
+ }
+ const priority=drawing(active)===o?5:2;
+ const tex=textures.photo(o,heat?Math.min(pixels,2048):pixels,priority);
+ const overlay=heat&&heatOverlay(o,priority);
+ if(!tex)return;
  // Small TAN fields under a stereographic camera, projected in a grid of triangles.
- let tex=texture(o),tw=tex.width,th=tex.height;
+ let tw=tex.width,th=tex.height;
  let [iw,ih]=o.size;
  let steps=Math.min(8,Math.max(1,Math.ceil(Math.max(w,h)/320)));
  const xy=(i,j)=>project(o.world(i*iw/steps-.5,j*ih/steps-.5),120*width);
@@ -286,7 +349,9 @@ function photo(o){
   ctx.save();ctx.beginPath();let mx=(p[0]+q[0]+r[0])/3,my=(p[1]+q[1]+r[1])/3;
   for(let [x,y] of [p,q,r]){let s=1+Math.min(.12,2/Math.hypot(x-mx,y-my));ctx.lineTo(mx+(x-mx)*s,my+(y-my)*s)}
   ctx.closePath();ctx.clip();ctx.transform(sx,sy,tx,ty,p[0]-ax*sx-ay*tx,p[1]-ax*sy-ay*ty);
-  ctx.drawImage(tex,0,0);ctx.restore()
+  ctx.drawImage(tex,0,0);
+  if(overlay){ctx.globalAlpha=.77;ctx.drawImage(overlay,0,0,tw,th)}
+  ctx.restore()
  }
  for(let j=0;j<steps;j++)for(let i=0;i<steps;i++){
   let p=xy(i,j),q=xy(i+1,j),r=xy(i,j+1),s=xy(i+1,j+1);
@@ -306,7 +371,8 @@ function marker(v,name,id,clr,boxes,im=null){
  boxes.push([l,t,l+w,t+h]);Object.assign(hit.at(-1),{l,t,w,h});
  ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(l+w/2,t+h/2);ctx.strokeStyle=clr+'80';ctx.stroke();
  ctx.beginPath();ctx.roundRect(l,t,w,h,6);ctx.fillStyle='#18181bf5';ctx.fill();ctx.stroke();
- if(im&&im.naturalWidth){let s=Math.min(im.naturalWidth,im.naturalHeight);ctx.drawImage(im,(im.naturalWidth-s)/2,(im.naturalHeight-s)/2,s,s,l+4,t+4,27,27)}
+  const icon=im&&textures.photo(im,27*px,3);
+  if(icon){let s=Math.min(icon.width,icon.height);ctx.drawImage(icon,(icon.width-s)/2,(icon.height-s)/2,s,s,l+4,t+4,27,27)}
  txt(name,l+(im?38:9),t+h/2+4,clr,12,'left');return
  }
 }
@@ -321,11 +387,17 @@ function draw(){
  if(zoom<14)paintLabels(boxes.slice());
  const list=[...shown].sort((a,b)=>+(b===active)-+(a===active));
  if(skyLayers.work){
+ if(active.path&&shown.includes(active))cover(drawing(active));
  for(let o of list.slice().reverse())photo(drawing(o));
  ctx.font='12px "Segoe UI"';
+ const marked=new Set;
  for(let obj of list){
   let o=drawing(obj),rel=o.extent/zoom,sel=obj===active;
-  if(rel<.19)marker(o.center,label(obj.id)+(heat?' '+(o.val?fmt(o.range[1]*o.seconds):'≈'+fmt(o.frames*o.seconds)):''),obj,sel?'#7de5d1':'#c6dbf5',boxes,heat||(!sel&&zoom>150)?null:o.img);
+  const title=imageTags(obj,o).map(label).join(' · ');
+  if(rel<.19&&!marked.has(title)){
+   marked.add(title);
+   marker(o.center,title+(worksByTarget.get(obj.tags[0])?.length>1&&obj.tags.length===1?' ×'+worksByTarget.get(obj.tags[0]).length:'')+(heat?' '+(o.grid?fmt(o.range[1]*o.seconds):'≈'+fmt(o.frames*o.seconds)):''),obj,sel?'#7de5d1':'#c6dbf5',boxes,heat||(!sel&&zoom>150)?null:o);
+  }
   if(obj===active&&o===active&&obj.patches&&zoom<10)for(let q of obj.patches)marker(dir(q.ra,q.dec),q.id,q,q===focusPatch?'#7de5d1':'#f9ce81',boxes)
  }
  }
@@ -333,8 +405,10 @@ function draw(){
   let v=pos(),z=toEq(0,90),r=unit(cross(v,Math.abs(dot(v,z))>.999999?[0,0,1]:z)),u=unit(cross(r,v));
   stroke([[-1,-1],[1,-1],[1,1],[-1,1],[-1,-1]].map(([x,y])=>unit(mix(mix(v,r,x*540*2.3765*D/3600),u,y*960*2.3765*D/3600))),'#fcd670',1.35,[6,4]);
  }
- if(!active.img||!skyLayers.work||(focusPatch&&zoom>=10))marker(pos(),focusPatch?focusPatch.id:label(active.id),active,'#7de5d1',boxes);
+ if(!active.path||!skyLayers.work||(focusPatch&&zoom>=10))marker(pos(),focusPatch?focusPatch.id:label(active.id),active,'#7de5d1',boxes);
  if(zoom>=14)paintLabels(boxes);
+ if(cursor&&!$('hint').hidden)hover(...cursor,true);
+ textures.commit();
  const zenith=skyLayers.gridMode==='zenith';
  const fov='视场 '+zoom.toFixed(zoom<3?2:1)+'°';
  const local='方位 '+(Math.abs(viewAlt)>89.99999?'—':padded(viewAz))+'　高度 '+padded(viewAlt);
@@ -343,13 +417,20 @@ function draw(){
 }
 const mouse=new Map();
 function xy(e){let box=cv.getBoundingClientRect();return [e.clientX-box.left,e.clientY-box.top]}
-function pick(x,y){return hit.find(p=>(x>=p.l&&x<p.l+p.w&&y>=p.t&&y<p.t+p.h)||Math.hypot(p.x-x,p.y-y)<10)?.id||shown.find(o=>drawing(o).pixel(inverse(x,y)))}
-function hover(x,y){
+function pick(x,y){
+ const marker=hit.find(p=>(x>=p.l&&x<p.l+p.w&&y>=p.t&&y<p.t+p.h)||Math.hypot(p.x-x,p.y-y)<10);
+ if(marker||!skyLayers.work)return marker?.id;
+ const point=inverse(x,y);
+ return shown.find(o=>drawing(o).pixel(point))
+}
+function hover(x,y,frame=false){
+ if(!frame)cursor=null;
  let p=inverse(x,y),o=pick(x,y),h=$('hint');
  cv.style.cursor=o?'pointer':'grab';
  if(!o&&!heat){h.hidden=true;return}
- let u=o?.img?drawing(o):null,d=u&&u.pixel(p);
- h.textContent=o?(o.name||o.id)+(d?'  ·  '+countAt(u,d):''):raDec(p);
+ let u=o?.path&&skyLayers.work?drawing(o):null,d=u&&u.pixel(p);
+ if(d&&u.grid)cursor=[x,y];
+ h.textContent=o?(o.name||o.id)+(d?'  ·  '+countAt(u,d,frame):''):raDec(p);
  h.hidden=false;h.style.left=clamp(x+14,5,width-h.offsetWidth-4)+'px';h.style.top=clamp(y-43,5,height-40)+'px'
 }
 cv.onpointerdown=e=>{cv.setPointerCapture(e.pointerId);mouse.set(e.pointerId,xy(e));gesture={start:xy(e),moved:mouse.size>1};$('hint').hidden=true};
@@ -372,10 +453,10 @@ cv.onkeydown=e=>{let key=e.key;if(key==='+'||key==='-')magnify(key==='+'?.66:1.5
 let anchor=0,vis=[],ranges=[],cacheKey='',noticeTimer;
 function toast(s){$('toast').textContent=s;$('toast').hidden=false;clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>$('toast').hidden=true,3100)}
 function displayDate(t){let date=new Date(t);return (dtstr(date)==dtstr(time)?'':(date.getMonth()+1)+'/'+date.getDate()+' ')+hm(date)}
-function allowed(a,h,s){return s<=site.twilight&&(mode==='free'?h>=site.min:inBalcony(a,h,mode))}
+function allowed(a,h,s){return s<=site.twilight&&boundary.contains(a,h)}
 function refreshModel(){
  let start=Math.floor(time.getTime()/60000)*60000;
- const key=[site.lat,site.lon,start].join('/');
+ const key=[site.lat,site.lon,site.elevationM,start].join('/');
  if(key==cacheKey)return;
  cacheKey=key;model=[];anchor=start;
  let sun;
@@ -397,16 +478,16 @@ function forecast(p){
 }
 function predict(){
  refreshModel();
- const v=pos(),[az,alt]=horiz(v),solar=horiz(nowSun)[1];
+ const v=pos(),[az,alt]=horiz(v);
  ({series:vis,slots:ranges}=forecast(v));
  updateTargetCoords();
  $('where').textContent='方位 '+padded(az)+'　高度 '+padded(alt)+'　月距 '+padded(sep(v,nowMoon));
- if(!prefs.origin&&!prefs.site&&site.source==='请设置机位'){$('where').textContent='请设置机位，当前为零经纬度示例';}
- let rule=mode==='free'?'高度 ≥ '+site.min+'°':mode==='safe'?'北偏 ±15°，高度 56–66°':'阳台扩展区，边缘需复测';
+ if(!site.id&&site===fallback)$('where').textContent='请设置拍摄地点，当前为零经纬度示例';
+ const rule=windowDef.kind==='open'?'高度 ≥ '+boundary.floor(0)+'°':windowDef.kind==='horizon'?'地平线剖面':'局部天窗';
  $('windows').innerHTML=ranges.length?ranges.map(r=>'<div><b>'+displayDate(r.start)+' – '+displayDate(r.end)+'</b>　'+r.m+' 分 · 最高 '+Math.round(r.peak)+'°</div>').join(''):'未来 24 小时无符合条件的时段';
- $('condition').innerHTML=rule+'，太阳 ≤ '+site.twilight+'° <button class="link" id="limits">调整</button><br>按 '+site.eff+'% 效率可积累约 '+Math.floor(ranges.reduce((s,r)=>s+r.m,0)*site.eff/100)+' 分钟有效曝光';
+ $('condition').innerHTML=rule+'，太阳 ≤ '+site.twilight+'° <button class="link" id="limits">调整</button><br>按 '+site.efficiency+'% 效率可积累约 '+Math.floor(ranges.reduce((s,r)=>s+r.m,0)*site.efficiency/100)+' 分钟有效曝光';
  $('limits').onclick=siteForm;
- $('add').textContent=queued()?'查看计划':'＋ 加入计划';
+ updatePlanButton();
  chart()
 }
 function chart(){
@@ -420,7 +501,11 @@ function chart(){
  g.font='10px Segoe UI';g.fillStyle='#93a7c0';g.textAlign='right';
  for(let y of [0,30,60,90]){g.fillText(y+'°',23,Y(y)+3);g.fillStyle='#9fb5cf32';g.fillRect(27,Y(y),w-47,.8);g.fillStyle='#93a7c0'}
  g.textAlign='center';for(let m=0;m<=1440;m+=360)g.fillText(hm(new Date(anchor+m*60000)),X(m),113);
- if(mode=='free'){g.setLineDash([3,4]);g.beginPath();g.moveTo(27,Y(site.min));g.lineTo(w-20,Y(site.min));g.strokeStyle='#9ddaca85';g.stroke();g.setLineDash([])}
+ if(boundary.floor){
+  g.setLineDash([3,4]);g.beginPath();
+  vis.forEach((v,i)=>g.lineTo(X(i),Y(boundary.floor(v.a))));
+  g.strokeStyle='#9ddaca85';g.stroke();g.setLineDash([])
+ }
  for(let good of [false,true]){
   g.beginPath();let lasted=false;
   vis.forEach((v,i)=>{if(v.h<0||(good&&!v.ok)){lasted=false;return}
@@ -436,20 +521,49 @@ function jump(d,realtime=false){
  if(!Number.isFinite(+d))return;
  live=realtime;time=d;updateTime();look(viewAz,viewAlt);predict()
 }
+const roleNames={featured:'精选',stack:'原叠',variant:'衍生',archive:'过程稿'};
+function versionMenu(o,img){
+ if(!o.variants.length)return '';
+ const all=[o,...o.variants];
+ const role=im=>im.role??(im===o?'featured':'variant');
+ const quick=all.length>4?all.filter(im=>role(im)==='featured').slice(0,3):all;
+ let html=quick.length?'<div class="switch versions">'+quick.map(im=>{
+  const title=escapeHTML(im.label||'主图');
+  return '<button title="'+title+'" data-variant="'+all.indexOf(im)+'" class="'+(im===img?'on':'')+'">'+title+'</button>'
+ }).join('')+'</div>':'';
+ if(all.length>4){
+  const groups=new Map;
+  all.forEach((im,i)=>{
+   const key=im.group||roleNames[role(im)];
+   if(!groups.has(key))groups.set(key,[]);
+   groups.get(key).push('<option value="'+i+'" '+(img===im?'selected':'')+'>'+escapeHTML(im.label||'主图')+
+    ' · '+roleNames[role(im)]+(im.grid?' · 独立网格':' · 估算')+'</option>')
+  });
+  html+='<label class="choice">版本 '+all.length+'<select id="versionPicker" aria-label="选择版本">'+
+    [...groups].map(([name,options])=>'<optgroup label="'+escapeHTML(name)+'">'+options.join('')+'</optgroup>').join('')+'</select></label>'
+ }
+ return html
+}
 function showDetail(){
  let o=active,v=point(),s='',img=drawing(o);
- if(o.img){
+ if(o.path){
   let dd=img!==o,series=o.times;
-  let exp=img.frames*img.seconds,kind=dd?'分年版本 · 整组估算':o.kind;
-  let legend=img.val?'网格 '+fmt(img.range[0]*img.seconds)+' – '+fmt(img.range[1]*img.seconds):o.id==='M42'&&!dd?'局部 25m 40s – 65m 10s':'无独立的逐像素覆盖记录';
-  s+='<button class="cover" id="view" title="查看原图" aria-label="查看原图"><img alt="'+o.id+'" src="'+img.img.src+'"><i>⤢</i></button>';
-  s+='<h2>'+label(o.id)+(o.id==='M52'?' + NGC 7635':'')+'<small>'+o.name+'</small></h2>';
-  if(o.variants.length)s+='<div class="switch">'+[o,...o.variants].map((a,i)=>'<button data-variant="'+i+'" class="'+(img===a?'on':'')+'">'+(a.label||(o.id==='M52'?'双面板':'跨年合成'))+'</button>').join('')+'</div>';
-  s+='<div class="metrics"><div><small>入选总曝光</small><b>'+fmt(exp)+'</b></div><div><small>入选帧</small><b>'+img.frames+'</b></div><div><small>滤镜</small><b style="font-size:'+(o.filters.length>6?12:15)+'px">'+(dd&&o.id==='M52'?'LP':o.filters)+'</b></div></div>';
+  let exp=img.frames*img.seconds,kind=img.kind||img.label||(dd?'版本':'主图');
+  let legend=img.grid?'网格 '+fmt(img.range[0]*img.seconds)+' – '+fmt(img.range[1]*img.seconds):'按当前图入选曝光估算';
+  const related=worksByTarget.get(target)??[];
+  if(related.length>1)s+='<label class="choice">作品 '+related.length+'<select id="workPicker" aria-label="同目标作品">'+
+   related.map(w=>'<option value="'+w.id+'" '+(w===o?'selected':'')+'>'+escapeHTML(w.name)+' · '+w.id+'</option>').join('')+'</select></label>';
+  s+='<button class="cover" id="view" title="查看原图" aria-label="查看原图"><canvas id="coverPhoto"></canvas><i>⤢</i></button>';
+  const tags=imageTags(o,img);
+  const filters=[...new Set(series.filter(r=>tags.includes(canonical(r[6]))).map(r=>r[4]))].join(' + ')||o.filters;
+  s+='<h2 title="'+escapeHTML(o.name)+'">'+tags.map(label).map(escapeHTML).join(' · ')+'<small>'+escapeHTML(o.name)+'</small></h2>';
+  if(o.tags.length>1)s+='<div class="switch targets">'+o.tags.map((tag,i)=>'<button data-target="'+i+'" class="'+(tag===target?'on':'')+'">'+escapeHTML(label(tag))+'</button>').join('')+'</div>';
+  s+=versionMenu(o,img);
+  s+='<div class="metrics"><div><small>当前图曝光</small><b>'+fmt(exp)+'</b></div><div><small>入选帧</small><b>'+img.frames+'</b></div><div><small>滤镜</small><b style="font-size:'+(filters.length>6?12:15)+'px">'+escapeHTML(filters)+'</b></div></div>';
   s+='<div class="sub">'+kind+'　<b>'+legend+'</b></div>';
-  s+='<details><summary>拍摄记录 · '+series.length+' 段 · '+o.since+(o.since===o.until?'':'–'+o.until)+'</summary><table class="history"><tr><th>北京时间</th><th>起止</th><th>入选 / 收到</th></tr>';
+  s+='<details><summary>整组记录 · '+series.length+' 段 · '+fmt(series.reduce((sum,r)=>sum+r[5],0))+' · '+o.since+(o.since===o.until?'':'–'+o.until)+'</summary><table class="history"><tr><th>北京时间</th><th>起止</th><th>入选 / 收到</th></tr>';
   for(let r of series)s+='<tr><td>'+r[0].slice(0,10)+'</td><td>'+r[0].slice(11,16)+'–'+(r[0].slice(0,10)===r[1].slice(0,10)?'':'次日')+r[1].slice(11,16)+'</td><td>'+r[2]+' / '+r[3]+'</td></tr>';
-  s+='</table><p>全部版本共用记录，每帧 '+o.seconds+' 秒。'+(o.id==='M52'?'M52 为 IRCUT 27 帧，NGC 7635 为 LP 111 帧。':'')+(o.id==='V743'?'星核各帧均饱和。':'')+(o.id==='NGC2768'?'03:10 跟踪中断，按实际收到的帧计算。':'')+(img.n?' 星表匹配 '+img.n+' 星，拟合 RMS '+img.rms+' 像素。':'')+'</p></details>';
+  s+='</table><p>整组时段每帧 '+o.seconds+' 秒，当前图每帧 '+img.seconds+' 秒。'+(img.n?' 星表匹配 '+img.n+' 星，拟合 RMS '+img.rms+' 像素。':'')+'</p></details>';
   if(o.patches&&!dd)s+='<div class="switch"><small>补拍点</small>'+[null,...o.patches].map(q=>'<button data-patch="'+(q?.id||'')+'" class="'+(q===focusPatch?'on':'')+'">'+(q?.id||'中心')+'</button>').join('')+'</div>';
   if(focusPatch)s+='<small>'+v.name+' · 建议再拍 '+fmt(v.goal)+' 有效曝光</small><br>';
  }else{s+='<h2>'+label(o.id)+'</h2><p>'+(o.name||o.other||'待拍目标')+'　'+(o.con||'')+'</p>'}
@@ -458,7 +572,11 @@ function showDetail(){
  if($('view'))$('view').onclick=()=>parent.postMessage({
   type:'viewPhoto',id:img.src||o.id,ids:shown.flatMap(w=>[w.id,...w.variants.map(v=>v.src)])
  },location.origin);
- document.querySelectorAll('[data-variant]').forEach(e=>e.onclick=()=>{variant=o.variants[+e.dataset.variant-1]||null;focusPatch=null;showDetail();locate();predict()});
+ const choose=i=>select(o,true,target,o.variants[i-1]?.src??o.id);
+ document.querySelectorAll('[data-variant]').forEach(e=>e.onclick=()=>choose(+e.dataset.variant));
+ if($('versionPicker'))$('versionPicker').onchange=e=>choose(+e.target.value);
+ if($('workPicker'))$('workPicker').onchange=e=>select(WORKS.find(w=>w.id===e.target.value),true,target);
+ document.querySelectorAll('[data-target]').forEach(e=>e.onclick=()=>select(o,true,o.tags[+e.dataset.target]));
  document.querySelectorAll('[data-patch]').forEach(e=>e.onclick=()=>patch(o.patches.find(a=>a.id===e.dataset.patch)||null));
 }
 function updateTargetCoords(){
@@ -466,10 +584,22 @@ function updateTargetCoords(){
  $('targetCoords').textContent='J2000　'+raDec(v)+(skyLayers.gridMode==='zenith'?'　天顶距 '+padded(90-horiz(v)[1]):'')
 }
 function patch(v){focusPatch=v;showDetail();locate();predict()}
-function select(o,focus=true){
+function select(o,focus=true,tag,src){
+ if(!o.path&&!o.custom&&worksByTarget.has(canonical(o.id))){
+  tag=canonical(o.id);
+  o=worksByTarget.get(tag)[0]
+ }
  active=o;variant=null;focusPatch=null;
- if(o.img&&!skyLayers.work){skyLayers.work=true;layers()}
- if(o.img&&!shown.includes(o)){yearMenu.value='';shown=WORKS}
+ if(o.path){
+  if(src)variant=o.variants.find(im=>im.src===src)||null;
+  else if(tag&&!imageTags(o,o).includes(tag)){
+   variant=o.variants.find(im=>imageTags(o,im).includes(tag))||null
+  }
+  const tags=imageTags(o,drawing(o));
+  target=tags.includes(tag)?tag:tags[0]
+ }else target=o.id;
+ if(o.path&&focus&&!skyLayers.work){skyLayers.work=true;layers()}
+ if(o.path&&!shown.includes(o)){yearMenu.value='';shown=WORKS}
  showDetail();if(focus)locate();else redraw();predict();$('inspector').scrollTop=0;
 }
 function modal(html){
@@ -494,21 +624,31 @@ function chooseGrid(mode){
 }
 function layers(){
  updateGridButtons();
- $('layerOptions').innerHTML=Object.entries({work:'作品与补拍点',frame:'S50 竖幅取景框约 0.71° × 1.27°',lines:'星座连线',labels:'亮星与星座名',grid:'显示坐标网格',horizon:'地平线与高度下限',window:'阳台模式窗口'}).map(([k,s])=>'<label><input data-k="'+k+'" type="checkbox" '+(skyLayers[k]?'checked':'')+'> '+s+'</label>').join('');
+ $('layerOptions').innerHTML=Object.entries({work:'作品与补拍点',frame:'S50 竖幅取景框约 0.71° × 1.27°',lines:'星座连线',labels:'亮星与星座名',grid:'显示坐标网格',horizon:'地平线',window:'观测窗口边界'}).map(([k,s])=>'<label><input data-k="'+k+'" type="checkbox" '+(skyLayers[k]?'checked':'')+'> '+s+'</label>').join('');
  $('layerOptions').querySelectorAll('input').forEach(n=>n.onchange=()=>{skyLayers[n.dataset.k]=n.checked;save('layers',skyLayers);updateGridButtons();redraw()})
 }
 function siteForm(){
- modal('<h2>观测地与可拍条件</h2><p>位置仅在本机使用。东经、北纬为正，时间按本机时区。</p><div class="row"><label>纬度 °<input id="lat" type="number" min="-90" max="90" step="any" value="'+site.lat+'"></label><label>经度 °<input id="lon" type="number" min="-180" max="180" step="any" value="'+site.lon+'"></label></div><div class="switch"><button id="balcony">恢复原机位</button><small id="src">'+site.source+'</small></div><div class="row"><label>开阔地最低高度 °<input id="minH" type="number" min="0" max="89" value="'+site.min+'"></label><label>有效帧比例 %<input id="eff" type="number" min="1" max="100" value="'+site.eff+'"></label></div><label>太阳高度上限<select id="tw"><option value="-18">−18°　天文夜</option><option value="-12">−12°　航海暮光结束</option><option value="-6">−6°　民用暮光结束</option><option value="0">0°　几何地平线</option></select></label><p id="feedback" class="sub">阳台遮挡仅适用于原支架位置，换地点请切到开阔地。</p><button id="commit" class="primary">应用设置</button>');
- $('tw').value=site.twilight;
- let set=(lat,lon,s)=>{$('lat').value=lat;$('lon').value=lon;$('src').textContent=s};
- $('lat').oninput=$('lon').oninput=()=>$('src').textContent='手动位置';
- $('balcony').onclick=()=>set(original.lat,original.lon,original.source);
- if(!prefs.origin)$('balcony').disabled=true;
+ const field=(id,title,value,min,max)=>'<label>'+title+'<input required id="'+id+'" type="number" min="'+min+'" max="'+max+'" step="any" value="'+value+'"></label>';
+ modal('<h2>拍摄地点</h2><div class="site-choices">'+sites.map((s,i)=>
+  '<button data-site="'+i+'" class="'+(s.id===site.id?'on':'')+'">'+escapeHTML(s.name)+(s.id===prefs.defaultSite?' · 默认':'')+'</button>').join('')+
+  '<button id="manageSites" class="link">管理地点 ↗</button></div>'+
+  '<p>选择地点立即应用本站窗口与条件。下方调整仅用于本次预演，时间按本机时区显示。</p>'+
+  '<site-coordinates id="siteCoords" lat="'+site.lat+'" lon="'+site.lon+'"></site-coordinates>'+
+  '<div class="row">'+field('minH','开阔地最低高度 °',windowDef.minAltitude??site.minAltitude,0,89)+
+  field('eff','有效帧率 %',site.efficiency,1,100)+field('tw','太阳高度上限 °',site.twilight,-24,0)+'</div>'+
+  '<button id="commit" class="primary">临时预演</button>');
+ $('minH').disabled=windowDef.kind!=='open';
+ $('manageSites').onclick=()=>parent.postMessage({type:'manageSites'},location.origin);
+ for(const b of document.querySelectorAll('[data-site]'))b.onclick=()=>{
+  const next=sites[+b.dataset.site];
+  switchSite(next,next.id===site.id?windowDef.id:null);closeModal()
+ };
  $('commit').onclick=()=>{
- for(let key of ['lat','lon','minH','eff'])if(!$(key).value||!$(key).reportValidity()){ $('feedback').textContent='请检查经纬度、高度和有效帧比例。';return }
- site={lat:+$('lat').value,lon:+$('lon').value,min:+$('minH').value,eff:+$('eff').value,twilight:+$('tw').value,source:$('src').textContent};
- save('site',site);if(Math.hypot(site.lat-original.lat,site.lon-original.lon)>.02){mode='free';save('mode',mode)}
- closeModal();jump(time,live)
+  if(![...$('inside').querySelectorAll('input')].every(el=>el.reportValidity()))return;
+  site={...site,...$('siteCoords').value,efficiency:+$('eff').value,twilight:+$('tw').value,name:'临时预演'};
+  if(windowDef.kind==='open')windowDef={...windowDef,minAltitude:+$('minH').value};
+  boundary=geometry(windowDef,site.minAltitude);
+  closeModal();jump(time,live)
  }
 }
 function timeForm(){
@@ -518,36 +658,68 @@ function timeForm(){
  $('go').onclick=()=>{let t=new Date($('when').value);if(!Number.isFinite(+t))return;closeModal();jump(t)};
  $('clock').onclick=()=>{closeModal();jump(new Date(),true)}
 }
-function queued(){return queue.some(q=>q.key===keyOf())}
-function keyOf(){return active.id+'_'+(focusPatch?.id||(active.id==='M52'&&variant?'ngc7635':''))+(active.custom?active.ra.toFixed(5)+active.dec.toFixed(5):'')}
-function buttonCount(){$('queue').querySelector('b').textContent=queue.length}
+function currentPlan(){
+ const key=keyOf();
+ return queue.find(q=>q.key===key||(focusPatch&&q.id===active.id&&q.patch===focusPatch.id))
+}
+function keyOf(){
+ return JSON.stringify([active.id,target,variant?.src,focusPatch?.id,active.custom?[active.ra,active.dec]:null])
+}
+function updatePlanButton(){
+ const q=currentPlan();
+ $('add').textContent=q?.completed?'已完成 · 恢复待拍':q?'查看计划':'＋ 加入计划';
+ $('queue').querySelector('b').textContent=queue.filter(q=>!q.completed).length
+}
+function editPlan(change){parent.postMessage({type:'planEdit',change},location.origin)}
 function addItem(){
- if(queued())return planView();
+ const existing=currentPlan();
+ if(existing?.completed)return editPlan({key:existing.key,completed:false});
+ if(existing)return planView();
  let v=point();
- queue.push({key:keyOf(),id:active.id,ra:v.ra,dec:v.dec,patch:focusPatch?.id||'',bubble:!!(active.id==='M52'&&variant),name:label(active.id==='M52'&&variant?'NGC7635':active.id)+(focusPatch?' '+v.id+' '+v.name:active.custom?' '+raDec(pos()):''),goal:focusPatch?.goal||1800,custom:!!active.custom});
- save('queue',queue);buttonCount();predict();planView()
+ editPlan({add:[{key:keyOf(),id:active.id,ra:v.ra,dec:v.dec,patch:focusPatch?.id||'',target,src:variant?.src||active.id,
+  name:label(target)+(focusPatch?' '+v.id+' '+v.name:active.custom?' '+raDec(pos()):''),goal:focusPatch?.goal||1800,custom:!!active.custom}]})
+}
+function focusPlan(q){
+ const work=WORKS.find(t=>q.id===t.id);
+ const mark=work?.patches?.find(t=>t.id===q.patch);
+ const o=work||lookup.get(q.id)||{id:q.id,name:q.name,ra:q.ra,dec:q.dec,custom:q.custom};
+ select(o,true,q.target,mark?work.id:q.src);
+ if(mark)patch(mark)
 }
 function planView(){
- let rs=queue.map(q=>({...q,slots:forecast(dir(q.ra,q.dec)).slots}));
- modal('<h2>补拍计划</h2><p>'+stamp(time)+' 起 24 小时 · '+$('mode').selectedOptions[0].textContent+' · '+site.eff+'% 效率</p>'+(rs.length?rs.map((q,i)=>{
+ const rs=queue.filter(q=>!q.completed).map(q=>({...q,slots:forecast(dir(q.ra,q.dec)).slots}));
+ modal('<h2>拍摄计划 · 时段预演</h2><button id="managePlans">管理拍摄计划 →</button><p>'+stamp(time)+' 起 24 小时 · '+escapeHTML(site.name)+' · '+escapeHTML(windowDef.name)+' · '+site.efficiency+'% 效率</p>'+(rs.length?rs.map((q,i)=>{
  let minutes=q.slots.reduce((s,r)=>s+r.m,0);
- return '<div class="plan"><strong>'+escapeHTML(q.name)+'</strong><div class="sub">'+raDec(dir(q.ra,q.dec))+'</div><div>'+ (q.slots.map(r=>displayDate(r.start)+' – '+displayDate(r.end)).join('、')||'暂无可拍窗口')+'</div><div>可积累 '+Math.floor(minutes*site.eff/100)+' 分钟　<span style="color:var(--teal)">还差 '+Math.max(0,Math.ceil(q.goal/60-minutes*site.eff/100))+' 分钟</span></div><div class="row"><label>目标有效分钟 <input type="number" step="1" min="1" max="6000" data-goal="'+i+'" value="'+q.goal/60+'"></label><button data-find="'+i+'">定位</button><button data-remove="'+i+'">移除</button></div></div>'
- }).join('')+'<p>时段按目标独立计算，可能重叠。请留出转场时间。计划保存到本地库，手动同步时会传输。不会向望远镜下发指令。</p><button class="primary" id="csv">导出 CSV</button>':'<p>在天球中选择一个天体或补拍点，再点击“加入计划”。也可以用“取景中心”记录自选坐标。</p>'));
- document.querySelectorAll('[data-goal]').forEach(e=>e.onchange=()=>{if(e.value&&e.reportValidity())queue[+e.dataset.goal].goal=60*Number(e.value);save('queue',queue);planView()});
- document.querySelectorAll('[data-remove]').forEach(e=>e.onclick=()=>{queue.splice(+e.dataset.remove,1);save('queue',queue);buttonCount();predict();planView()});
- document.querySelectorAll('[data-find]').forEach(e=>e.onclick=()=>{let q=queue[+e.dataset.find],o=WORKS.find(t=>q.id===t.id)||lookup.get(q.id)||q;closeModal();select(o);if(q.bubble&&o.variants?.length){variant=o.variants[0];showDetail();locate();predict()}if(q.patch&&o.patches?.some(t=>t.id===q.patch))patch(o.patches.find(t=>t.id===q.patch))});
+ return '<div class="plan"><strong>'+escapeHTML(q.name)+'</strong><div class="sub">'+raDec(dir(q.ra,q.dec))+'</div><div>'+ (q.slots.map(r=>displayDate(r.start)+' – '+displayDate(r.end)).join('、')||'暂无可拍窗口')+'</div><div>可积累 '+Math.floor(minutes*site.efficiency/100)+' 分钟　<span style="color:var(--teal)">还差 '+Math.max(0,Math.ceil(q.goal/60-minutes*site.efficiency/100))+' 分钟</span></div><div class="row"><label>目标有效分钟 <input type="number" step="1" min="1" max="6000" data-goal="'+i+'" value="'+q.goal/60+'"></label><button data-find="'+i+'">定位</button><button data-remove="'+i+'">移除</button></div></div>'
+ }).join('')+'<p>待拍目标的时段独立计算，可能重叠。计划随图库同步，预演使用当前地点和时间，不会向望远镜下发指令。</p><button class="primary" id="csv">导出 CSV</button>':'<p>暂无待拍目标。可在拍摄计划中加入补拍建议，或在星图中选择天体、取景中心后点击“加入计划”。</p>'));
+ $('managePlans').onclick=()=>parent.postMessage({type:'managePlans'},location.origin);
+ document.querySelectorAll('[data-goal]').forEach(e=>e.onchange=()=>{
+  const q=rs[+e.dataset.goal], goal=60*Number(e.value);
+  if(e.value&&e.reportValidity()&&goal!==q.goal)editPlan({key:q.key,goal});
+  e.value=q.goal/60
+ });
+ document.querySelectorAll('[data-remove]').forEach(e=>e.onclick=()=>editPlan({key:rs[+e.dataset.remove].key,remove:true}));
+ document.querySelectorAll('[data-find]').forEach(e=>e.onclick=()=>{closeModal();focusPlan(rs[+e.dataset.find])});
  if($('csv'))$('csv').onclick=()=>{
  const rows=[['目标','赤经J2000度','赤纬J2000度','本机时区','起始','截止','窗口分钟','最高高度','可积累秒','目标有效秒','有效帧比例','场地模式','太阳最高度','开阔地最低高度']];
- for(let q of rs)for(let s of (q.slots.length?q.slots:[null]))rows.push([q.name,q.ra,q.dec,Intl.DateTimeFormat().resolvedOptions().timeZone,s?stamp(new Date(s.start)):'',s?stamp(new Date(s.end)):'',s?.m||0,s?s.peak.toFixed(2):'',s?Math.floor(s.m*60*site.eff/100):0,q.goal,site.eff,mode,site.twilight,site.min]);
+ for(let q of rs)for(let s of (q.slots.length?q.slots:[null]))rows.push([q.name,q.ra,q.dec,Intl.DateTimeFormat().resolvedOptions().timeZone,s?stamp(new Date(s.start)):'',s?stamp(new Date(s.end)):'',s?.m||0,s?s.peak.toFixed(2):'',s?Math.floor(s.m*60*site.efficiency/100):0,q.goal,site.efficiency,windowDef.kind,site.twilight,windowDef.minAltitude??site.minAltitude]);
  const a=document.createElement('a');a.download='S50_'+dtstr(time)+'.csv';a.href=URL.createObjectURL(new Blob(['\ufeff'+rows.map(r=>r.map(v=>'"'+String(v).replaceAll('"','""')+'"').join(',')).join('\r\n')],{type:'text/csv'}));a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
  }
 }
 function search(){
  let q=$('search').value.toUpperCase().replace(/\s/g,''),box=$('matches');
  if(!q&&!WORKS.length){box.hidden=true;return}
- let list=q?[...WORKS,...objs.filter(o=>!WORKS.some(w=>w.id===o.id||(w.id==='M52'&&o.id==='NGC7635')))].filter(o=>[o.id,o.name,o.other,o.id==='M52'&&o.variants?.length?'NGC7635气泡星云':'',o.id==='NGC281'?'NGC281W':''].some(a=>a&&a.toUpperCase().includes(q))).sort((a,b)=>+(b.id===q)-+(a.id===q)||+!!b.img-+!!a.img).slice(0,12):WORKS.slice(0,9);
- box.innerHTML=list.map((o,i)=>'<button data-result="'+i+'">'+label(o.id)+'　'+(o.name||o.other||'')+'<small>'+(o.img?'已拍':o.con+' · '+o.type)+'</small></button>').join('')||'<small>未找到匹配天体</small>';
- box.hidden=false;box.querySelectorAll('button').forEach(e=>e.onclick=()=>{let r=list[+e.dataset.result];box.hidden=true;$('search').value='';$('search').blur();select(r);if(r.id==='M52'&&r.variants?.length&&(q==='NGC7635'||q.includes('气泡'))){variant=r.variants[0];showDetail();locate();predict()}})
+ const match=x=>x&&norm(x).includes(q);
+ const tagMatch=o=>o.tags?.find(tag=>aliasList(tag).some(match));
+ const list=q?[...WORKS,...objs.filter(o=>!worksByTarget.has(o.id))]
+  .filter(o=>[o.id,o.name,o.other].some(match)||tagMatch(o))
+  .sort((a,b)=>Number(!!b.path)-Number(!!a.path)||Number(b.id===q)-Number(a.id===q)).slice(0,12):WORKS.slice(0,9);
+ box.innerHTML=list.map((o,i)=>'<button data-result="'+i+'"><span>'+escapeHTML(label(o.id)+'　'+(o.name||o.other||''))+'</span><small>'+
+  (o.path?'已拍':o.con+' · '+o.type)+'</small></button>').join('')||'<small>未找到匹配天体</small>';
+ box.hidden=false;box.querySelectorAll('button').forEach(e=>e.onclick=()=>{
+  const r=list[+e.dataset.result];box.hidden=true;$('search').value='';$('search').blur();select(r,true,q?tagMatch(r):undefined)
+ })
+
 }
 if(!WORKS.length)$('photos').parentElement.hidden=true;
 const searchInput=$('search');
@@ -567,7 +739,7 @@ $('level').onclick=()=>{
  toast(locked?'已锁定当前仰角，拖动只改变方位':'上下拖动调整仰角，地平线仍保持水平')
 };
 document.addEventListener('click',e=>{if(!e.target.closest('#searchbox'))$('matches').hidden=true;if(!e.target.closest('#layermenu,#layers'))$('layermenu').hidden=true});
-$('photos').onclick=()=>switchLayer(false);$('heat').onclick=()=>{switchLayer(true);if(active.img&&zoom>8)locate()};
+$('photos').onclick=()=>switchLayer(false);$('heat').onclick=()=>{switchLayer(true);if(active.path&&zoom>8)locate()};
 $('home').onclick=home;$('plus').onclick=()=>magnify(.6);$('minus').onclick=()=>magnify(1/.6);
 $('equatorial').onclick=()=>chooseGrid('equatorial');
 $('zenith').onclick=()=>chooseGrid('zenith');
@@ -577,28 +749,34 @@ $('overhead').onclick=()=>{
 };
 $('north').onclick=()=>camera(toEq(0,51),76);$('target').onclick=$('goto').onclick=locate;
 $('pin').onclick=()=>{let [ra,dec]=coords(F);select({id:'自选坐标',ra,dec,custom:true},false)};
-$('mode').onchange=()=>{mode=$('mode').value;save('mode',mode);predict();redraw()};
+$('mode').onchange=()=>switchSite(site,$('mode').value);
 $('site').onclick=siteForm;$('time').onclick=timeForm;$('now').onclick=()=>jump(new Date(),true);
 $('aheadhour').onclick=()=>jump(new Date(+time+3600000));$('backhour').onclick=()=>jump(new Date(+time-3600000));
 $('queue').onclick=planView;$('add').onclick=addItem;
 yearMenu.onchange=()=>{
  const y=yearMenu.value;
  shown=WORKS.filter(o=>o.times.some(s=>s[0].startsWith(y)));
- if(active.img&&!shown.includes(active)&&shown.length)select(shown[0]);else redraw()
+ if(active.path&&!shown.includes(active)&&shown.length)select(shown[0]);else redraw()
 };
-$('help').onclick=()=>modal('<h2>天球使用指南</h2><p>拖动转动天球，滚轮或双指缩放。点标记放大定位，⌂ 返回总览，「北」朝向本地正北。「赤道网格」显示 J2000 赤经与赤纬。「天顶网格」按观测地和时间显示方位角与天顶距，正北为 0°，向东递增。天顶距为 90° 减去高度角。「顶」切到上北左东的天顶全景。大视场的标签是放大索引，照片底图按真实角度投影。地平线下仍可浏览历史作品。图层中的取景框按所选天体和当时的地平竖直方向估算，视场小于 14° 时显示。</p><p>切到曝光密度，悬停或轻触照片查询曝光。网格按区域平均，跨年覆盖为可用帧数上限，实际融合权重不同。斜纹是整组时长估算，M42 已按三晚覆盖分别计算。在「图层」切换作品年份只筛选含该年素材的作品，不拆分合成图。</p><p>高度曲线从所选时间算起 24 小时，点击曲线可设置时间。以目标中心、几何高度和太阳高度筛选，每分钟采样。月距仅提示，不计云、月光、场旋或机械限位。阳台保守区取北偏 ±15°、高度 56–66°，扩展边界根据实测点插值。</p><p>照片可手动同步，机位仅保存在本机。星表与算法包括 HYG、OpenNGC、Gaia DR3、D3-Celestial 和 Astronomy Engine。历史记录用北京时间，观测计划用本机时区。</p>');
-updateTime();resize();home();layers();select(WORKS[0]||lookup.get('M31')||objs[0],false);buttonCount();
+$('help').onclick=()=>modal('<h2>天球使用指南</h2><p>拖动转动天球，滚轮或双指缩放。点标记放大定位，⌂ 返回总览，「北」朝向本地正北。「赤道网格」显示 J2000 赤经与赤纬。「天顶网格」按观测地和时间显示方位角与天顶距，正北为 0°，向东递增。天顶距为 90° 减去高度角。「顶」切到上北左东的天顶全景。大视场的标签是放大索引，照片底图按真实角度投影。地平线下仍可浏览历史作品。图层中的取景框按所选天体和当时的地平竖直方向估算，视场小于 14° 时显示。</p><p>切到曝光密度，悬停或轻触照片查询曝光。网格按区域平均，跨年覆盖为可用帧数上限，实际融合权重不同。斜纹按当前图入选曝光估算。在「图层」切换作品年份只筛选含该年素材的作品，不拆分合成图。</p><p>高度曲线从所选时间算起 24 小时，点击曲线可设置时间。以目标中心、几何高度和太阳高度筛选，每分钟采样。月距仅提示，不计云、月光、场旋或机械限位。窗口由拍摄地点定义，支持最低高度、循环地平线与局部天窗。</p><p>地点与窗口随图库同步，当前选择仅保存在本机。星表与算法包括 HYG、OpenNGC、Gaia DR3、D3-Celestial 和 Astronomy Engine。历史记录用北京时间，观测计划用本机时区。</p>');
+updateTime();resize();home();layers();select(WORKS[0]||lookup.get('M31')||objs[0],false);
 new ResizeObserver(()=>{resize();chart()}).observe($('sky'));
 setInterval(()=>{if(live&&Math.floor(+time/60000)!==Math.floor(Date.now()/60000))jump(new Date(),true)},10000);
 $('viewplan').onclick=()=>{$('inspector').scrollTo({top:$('inspector').scrollHeight,behavior:'smooth'});$('chart').focus({preventScroll:true})};
 
 function focusImage(focus){
  const main=WORKS.find(o=>o.id===focus||o.variants.some(v=>v.src===focus));
- if(main){select(main);const i=main.variants.findIndex(v=>v.src===focus);if(i>=0)document.querySelector('[data-variant="'+(i+1)+'"]')?.click()}
+ if(main)select(main,true,undefined,focus);
 }
-if(focus)focusImage(focus);
+if(focus)typeof focus==='string'?focusImage(focus):focusPlan(focus);
 window.addEventListener('message',event=>{
- if(event.source===parent&&event.origin===location.origin&&event.data?.type==='locate'&&typeof event.data.id==='string')focusImage(event.data.id)
+ if(event.source!==parent||event.origin!==location.origin)return;
+ if(event.data?.type==='locate'&&typeof event.data.id==='string')focusImage(event.data.id);
+ if(event.data?.type==='plans'&&JSON.stringify(queue)!==JSON.stringify(event.data.items)){
+  queue=event.data.items;
+  updatePlanButton();
+  if($('modal').open&&$('managePlans'))planView()
+ }
 });
 if(showQueue)planView();
 }

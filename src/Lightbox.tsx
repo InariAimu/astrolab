@@ -2,14 +2,17 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
-  ArrowLeft, ArrowRight, Download, Expand, Minimize, PanelRight, RotateCw, Scan, X, ZoomIn, ZoomOut,
+  ArrowLeft, ArrowRight, ChevronDown, ChevronUp, Download, Expand, Minimize, PanelRight, RotateCw, Scan, X, ZoomIn, ZoomOut,
 } from 'lucide-react';
-import { label, type Photo } from './data';
+import { filtered, unfiltered, VersionFilters } from './Gallery';
+import { filename, imageFormat, label, roles, type Photo } from './data';
 import './lightbox.css';
 
 type Transform = { scale: number; x: number; y: number; rotation: number };
 type Props = {
   photo: Photo;
+  versions: Photo[];
+  choose: (id: string) => void;
   index: number;
   count: number;
   onStep: (step: number) => void;
@@ -27,8 +30,25 @@ function fileSize(bytes: number) {
 const clamp = (n: number, low: number, high: number) => Math.max(low, Math.min(n, high));
 const pixelScale = () => 1 / (window.devicePixelRatio || 1);
 
-export default function Lightbox({ photo, index, count, onStep, onClose, initialDetails, children }: Props) {
+export default function Lightbox({ photo, versions, choose, index: outerIndex, count: outerCount, onStep: outerStep, onClose, initialDetails, children }: Props) {
   const { id, url, width, height, work, im } = photo;
+  const [expanded, setExpanded] = useState(true);
+  const [filter, setFilter] = useState(unfiltered);
+  const activeThumb = useRef<HTMLButtonElement>(null);
+  const strip = filtered(versions, filter);
+  const local = !!(filter.role || filter.group);
+  const count = local ? strip.length : outerCount;
+  const index = local ? strip.findIndex(p => p.id === id) : outerIndex;
+  function onStep(delta: number) {
+    if (!local) return outerStep(delta);
+    const next = strip[index + delta];
+    if (next) choose(next.id);
+  }
+  useLayoutEffect(() => {
+    if (index < 0) setFilter(unfiltered);
+    else activeThumb.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [id, expanded, filter, index]);
+  const format = imageFormat(im);
   const title = label(work.id) + ' · ' + work.name + (im.label ? ' · ' + im.label : '');
   const body = useRef<HTMLDivElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
@@ -94,7 +114,7 @@ export default function Lightbox({ photo, index, count, onStep, onClose, initial
   async function exportOriginal() {
     setExporting(true);
     try {
-      if (await invoke<boolean>('export_original', { id })) setNotice('已导出 ' + id + ' 的 PNG 原图');
+      if (await invoke<boolean>('export_original', { id })) setNotice('已导出 ' + filename(photo) + '（' + format + ' 原图）');
     } catch (error) {
       setNotice('导出失败，' + String(error));
     } finally {
@@ -199,9 +219,30 @@ export default function Lightbox({ photo, index, count, onStep, onClose, initial
           {failed && <p role="alert">无法加载原图，请在设置中验证数据库和图片。</p>}
           {notice && <div className="lightbox-notice" role="status">{notice}</div>}
         </div>
+        {work.variants.length > 0 && <section className="filmstrip" aria-label="版本胶片带">
+          <div className="bar">
+            {expanded ? <VersionFilters list={versions} value={filter} change={next => {
+              const matches = filtered(versions, next);
+              if (!matches.some(p => p.id === id) && matches.length) choose(matches[0].id);
+              setFilter(next);
+            }} /> : <small>版本 · {versions.length} 张</small>}
+            <button className="icon-button" title={expanded ? '收起胶片带' : '展开胶片带'} aria-expanded={expanded}
+              onClick={() => setExpanded(!expanded)}>{expanded ? <ChevronDown /> : <ChevronUp />}</button>
+          </div>
+          {expanded && <div className="film-frames" onWheel={e => {
+            if (!e.shiftKey && Math.abs(e.deltaY) > Math.abs(e.deltaX)) e.currentTarget.scrollLeft += e.deltaY;
+          }}>
+            {strip.map(p => <button key={p.id} aria-pressed={id === p.id} ref={id === p.id ? activeThumb : undefined}
+              title={[p.im.group, p.im.label || '主图', roles[p.im.role], p.width + ' × ' + p.height].filter(Boolean).join(' · ')}
+              onClick={() => choose(p.id)}>
+              <img src={p.url} alt={p.id} loading="lazy" />
+              <small>{roles[p.im.role]}</small><span>{p.im.label || '主图'}</span>
+            </button>)}
+          </div>}
+        </section>}
         <div className="lightbox-toolbar">
-          <span className="lightbox-size" title={id + '.png'}>
-            {width} × {height} · PNG · {fileSize(im.bytes)}
+          <span className="lightbox-size" title={filename(photo)}>
+            {width} × {height} · {format} · {fileSize(im.bytes)}
           </span>
           <div className="lightbox-controls">
             <button className="icon-button" aria-label="缩小图片" title="缩小（−）" disabled={percent <= 1} onClick={() => zoom(1 / 1.25)}><ZoomOut /></button>
@@ -214,7 +255,7 @@ export default function Lightbox({ photo, index, count, onStep, onClose, initial
             <button className="icon-button" title={fullscreen ? '退出全屏' : '全屏查看图片'} onClick={toggleFullscreen}>
               {fullscreen ? <Minimize /> : <Expand />}
             </button>
-            <button className="icon-button" aria-label="导出查看中的原图" title="导出 PNG 原图" disabled={exporting || failed} onClick={exportOriginal}><Download /></button>
+            <button className="icon-button" aria-label="导出查看中的原图" title={'导出 ' + format + ' 原图'} disabled={exporting || failed} onClick={exportOriginal}><Download /></button>
           </div>
           <div className="lightbox-navigation">
             <button className="icon-button" aria-label="上一张图片" title="上一张（←）" disabled={index === 0} onClick={() => onStep(-1)}><ArrowLeft /></button>
