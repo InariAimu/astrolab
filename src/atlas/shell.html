@@ -1,17 +1,11 @@
-<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>星图 · AstroLab</title>
-<link rel="stylesheet" href="../theme.css">
-<link rel="stylesheet" href="atlas.css">
-</head><body>
-<main>
+<div class="atlas-layout">
 <div id="sky">
 <canvas id="sphere" aria-label="水平拖动切换方位，滚轮缩放，解除地平锁定后可上下拖动" tabindex="0"></canvas>
 <div class="tools">
-<div class="seg"><button id="photos" class="on" aria-label="实拍影像">实拍<span>影像</span></button><button id="heat" aria-label="曝光密度">曝光<span>密度</span></button></div>
-<div class="seg" role="group" aria-label="坐标网格">
-  <button id="equatorial" aria-label="赤道网格" title="赤道坐标 · 赤经与赤纬（J2000）">赤道<span>网格</span></button>
-  <button id="zenith" aria-label="天顶网格" title="天顶坐标 · 本地方位角与天顶距">天顶<span>网格</span></button>
+<div class="atlas-seg"><button id="photos" data-compact="实拍" class="on" aria-label="实拍影像">实拍影像</button><button id="heat" data-compact="曝光" aria-label="曝光密度">曝光密度</button></div>
+<div class="atlas-seg" role="group" aria-label="坐标网格">
+  <button id="equatorial" data-compact="赤道" aria-label="赤道网格" title="赤道坐标 · 赤经与赤纬（J2000）">赤道网格</button>
+  <button id="zenith" data-compact="天顶" aria-label="天顶网格" title="天顶坐标 · 本地方位角与天顶距">天顶网格</button>
 </div>
 <button id="layers">图层<span> ☰</span></button>
 <button id="level" aria-pressed="true" aria-label="地平锁定" title="地平锁定，点击允许上下拖动"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 9V6a4.5 4.5 0 0 1 9 0v3"/><rect x="3" y="9" width="14" height="9" rx="2"/><path d="M10 12v3"/></svg><span>地平锁定</span></button>
@@ -54,11 +48,9 @@
     </button>
     <button id="now" title="恢复实时观测">实时</button>
   </div>
-  <div class="action"><button id="backhour">−1h</button><button id="aheadhour">+1h</button><button id="add">＋ 加入计划</button></div>
+  <div class="action"><button id="backhour">−1h</button><button id="aheadhour">+1h</button><button class="button primary" id="add">＋ 加入计划</button></div>
 </div>
 </aside>
-</main>
+</div>
 <dialog id="modal"><form method="dialog"><button class="close" aria-label="关闭">×</button></form><div id="inside"></div></dialog>
-<div id="toast" hidden></div>
-<script src="astronomy.js"></script><script src="CAT.js"></script><script type="module" src="app.js"></script>
-</body></html>
+<div id="toast" role="status" hidden></div>

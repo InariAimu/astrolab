@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { coordinate, pastedPair, preview } from '../../public/atlas/coordinates.js';
+import { coordinate, pastedPair, preview } from '../../src/atlas/coordinates.js';
 
 function parsePair(text) {
   const fields = pastedPair(text);

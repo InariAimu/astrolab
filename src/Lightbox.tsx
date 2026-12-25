@@ -1,3 +1,4 @@
+import { tr, errorText, getLocale } from './i18n';
 // Adapted from GPT Image Studio's Lightbox (MIT, licenses/GPT-Image-Studio.txt).
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
@@ -107,16 +108,16 @@ export default function Lightbox({ photo, versions, choose, index: outerIndex, c
       if (document.fullscreenElement) await document.exitFullscreen();
       else await body.current?.requestFullscreen();
     } catch (error) {
-      setNotice('无法切换全屏，' + String(error));
+      setNotice(tr('无法切换全屏，') + errorText(error));
     }
   }
 
   async function exportOriginal() {
     setExporting(true);
     try {
-      if (await invoke<boolean>('export_original', { id })) setNotice('已导出 ' + filename(photo) + '（' + format + ' 原图）');
+      if (await invoke<boolean>('export_original', { id, locale: getLocale() })) setNotice(tr('已导出 {0}（{1} 原图）', filename(photo), format));
     } catch (error) {
-      setNotice('导出失败，' + String(error));
+      setNotice(tr('导出失败，') + errorText(error));
     } finally {
       setExporting(false);
     }
@@ -182,18 +183,18 @@ export default function Lightbox({ photo, versions, choose, index: outerIndex, c
   const failed = loaded?.url === url && !loaded.ok;
   const percent = Math.round(transform.scale / pixelScale() * 100);
   return (
-    <div className="lightbox" role="dialog" aria-modal="true" aria-label="作品详情">
+    <div className="lightbox" role="dialog" aria-modal="true" aria-label={tr('作品详情')}>
       <div className="lightbox-heading">
         <h2>{title}</h2>
         <button className="button ghost small" aria-pressed={details} onClick={() => setDetails(!details)}
-          title={details ? '隐藏作品详情' : '显示作品详情'}>
-          <PanelRight /> 详情
+          title={details ? tr('隐藏作品详情') : tr('显示作品详情')}>
+          <PanelRight /> {tr('详情')}
         </button>
-        <button className="icon-button" aria-label="关闭详情" title="关闭（Esc）" onClick={onClose}><X /></button>
+        <button className="icon-button" aria-label={tr('关闭详情')} title={tr('关闭（Esc）')} onClick={onClose}><X /></button>
       </div>
       <div ref={body} className="lightbox-body">
         <div
-          className="lightbox-viewport" ref={viewport} aria-label="图片查看区域" tabIndex={-1}
+          className="lightbox-viewport" ref={viewport} aria-label={tr('图片查看区域')} tabIndex={-1}
           onDoubleClick={() => Math.abs(current.current.scale / pixelScale() - 1) < 0.01 ? fit() : actualSize()}
           onPointerDown={(event) => {
             if (event.button !== 0 || !event.isPrimary) return;
@@ -216,27 +217,27 @@ export default function Lightbox({ photo, versions, choose, index: outerIndex, c
               transform: `translate(-50%, -50%) translate(${transform.x}px, ${transform.y}px) rotate(${transform.rotation}deg) scale(${transform.scale})`,
             } as CSSProperties}
           />
-          {failed && <p role="alert">无法加载原图，请在设置中验证数据库和图片。</p>}
+          {failed && <p role="alert">{tr('无法加载原图，请在设置中验证数据库和图片。')}</p>}
           {notice && <div className="lightbox-notice" role="status">{notice}</div>}
         </div>
-        {work.variants.length > 0 && <section className="filmstrip" aria-label="版本胶片带">
+        {work.variants.length > 0 && <section className="filmstrip" aria-label={tr('版本胶片带')}>
           <div className="bar">
             {expanded ? <VersionFilters list={versions} value={filter} change={next => {
               const matches = filtered(versions, next);
               if (!matches.some(p => p.id === id) && matches.length) choose(matches[0].id);
               setFilter(next);
-            }} /> : <small>版本 · {versions.length} 张</small>}
-            <button className="icon-button" title={expanded ? '收起胶片带' : '展开胶片带'} aria-expanded={expanded}
+            }} /> : <small>{tr('{0} 个版本', versions.length)}</small>}
+            <button className="icon-button" title={expanded ? tr('收起胶片带') : tr('展开胶片带')} aria-expanded={expanded}
               onClick={() => setExpanded(!expanded)}>{expanded ? <ChevronDown /> : <ChevronUp />}</button>
           </div>
           {expanded && <div className="film-frames" onWheel={e => {
             if (!e.shiftKey && Math.abs(e.deltaY) > Math.abs(e.deltaX)) e.currentTarget.scrollLeft += e.deltaY;
           }}>
             {strip.map(p => <button key={p.id} aria-pressed={id === p.id} ref={id === p.id ? activeThumb : undefined}
-              title={[p.im.group, p.im.label || '主图', roles[p.im.role], p.width + ' × ' + p.height].filter(Boolean).join(' · ')}
+              title={[p.im.group, p.im.label || tr('主图'), tr(roles[p.im.role]), p.width + ' × ' + p.height].filter(Boolean).join(' · ')}
               onClick={() => choose(p.id)}>
               <img src={p.url} alt={p.id} loading="lazy" />
-              <small>{roles[p.im.role]}</small><span>{p.im.label || '主图'}</span>
+              <small>{tr(roles[p.im.role])}</small><span>{p.im.label || tr('主图')}</span>
             </button>)}
           </div>}
         </section>}
@@ -245,22 +246,22 @@ export default function Lightbox({ photo, versions, choose, index: outerIndex, c
             {width} × {height} · {format} · {fileSize(im.bytes)}
           </span>
           <div className="lightbox-controls">
-            <button className="icon-button" aria-label="缩小图片" title="缩小（−）" disabled={percent <= 1} onClick={() => zoom(1 / 1.25)}><ZoomOut /></button>
-            <output aria-label="图片缩放比例">{percent}%</output>
-            <button className="icon-button" aria-label="放大图片" title="放大（+）" disabled={percent >= 1600} onClick={() => zoom(1.25)}><ZoomIn /></button>
+            <button className="icon-button" aria-label={tr('缩小图片')} title={tr('缩小（−）')} disabled={percent <= 1} onClick={() => zoom(1 / 1.25)}><ZoomOut /></button>
+            <output aria-label={tr('图片缩放比例')}>{percent}%</output>
+            <button className="icon-button" aria-label={tr('放大图片')} title={tr('放大（+）')} disabled={percent >= 1600} onClick={() => zoom(1.25)}><ZoomIn /></button>
             <span className="toolbar-divider" />
-            <button className="button ghost small" title="适应窗口（0）" onClick={() => fit()}><Scan />适应窗口</button>
-            <button className="button ghost small" title="原始像素（1）" onClick={actualSize}>1:1</button>
-            <button className="icon-button" aria-label="顺时针旋转图片" title="顺时针旋转 90°" onClick={() => fit((current.current.rotation + 90) % 360)}><RotateCw /></button>
-            <button className="icon-button" title={fullscreen ? '退出全屏' : '全屏查看图片'} onClick={toggleFullscreen}>
+            <button className="button ghost small" title={tr('适应窗口（0）')} onClick={() => fit()}><Scan />{tr('适应窗口')}</button>
+            <button className="button ghost small" title={tr('原始像素（1）')} onClick={actualSize}>1:1</button>
+            <button className="icon-button" aria-label={tr('顺时针旋转图片')} title={tr('顺时针旋转 90°')} onClick={() => fit((current.current.rotation + 90) % 360)}><RotateCw /></button>
+            <button className="icon-button" title={fullscreen ? tr('退出全屏') : tr('全屏查看图片')} onClick={toggleFullscreen}>
               {fullscreen ? <Minimize /> : <Expand />}
             </button>
-            <button className="icon-button" aria-label="导出查看中的原图" title={'导出 ' + format + ' 原图'} disabled={exporting || failed} onClick={exportOriginal}><Download /></button>
+            <button className="icon-button" aria-label={tr('导出查看中的原图')} title={tr('导出 {0} 原图', format)} disabled={exporting || failed} onClick={exportOriginal}><Download /></button>
           </div>
           <div className="lightbox-navigation">
-            <button className="icon-button" aria-label="上一张图片" title="上一张（←）" disabled={index === 0} onClick={() => onStep(-1)}><ArrowLeft /></button>
+            <button className="icon-button" aria-label={tr('上一张图片')} title={tr('上一张（←）')} disabled={index === 0} onClick={() => onStep(-1)}><ArrowLeft /></button>
             <span>{index + 1} / {count}</span>
-            <button className="icon-button" aria-label="下一张图片" title="下一张（→）" disabled={index >= count - 1} onClick={() => onStep(1)}><ArrowRight /></button>
+            <button className="icon-button" aria-label={tr('下一张图片')} title={tr('下一张（→）')} disabled={index >= count - 1} onClick={() => onStep(1)}><ArrowRight /></button>
           </div>
         </div>
       </div>

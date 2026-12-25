@@ -1,0 +1,101 @@
+.plan-preview {
+  width: min(740px, 92vw);
+  max-height: min(82vh, 680px);
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
+  color: var(--text);
+  background: var(--card);
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  font-size: 12px;
+
+  &[open] { display: flex; flex-direction: column; }
+  &::backdrop { background: var(--overlay); backdrop-filter: blur(3px); }
+  header { padding: 17px 20px 0; }
+  h2 { display: flex; align-items: center; gap: 9px; font-size: 18px; margin-right: auto; }
+  h2 svg { width: 20px; height: 20px; color: var(--accent-text); }
+  header .icon-button { margin-left: 10px; }
+  header .icon-button svg { width: 19px; height: 19px; }
+  .preview-conditions {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px 10px;
+    margin: 14px 0 8px;
+    padding: 9px 12px;
+    border-radius: 7px;
+    background: var(--bg);
+  }
+  .preview-conditions span { display: flex; align-items: center; gap: 5px; overflow-wrap: anywhere; }
+  .preview-conditions svg { width: 14px; height: 14px; flex: none; color: var(--text-2); }
+  .preview-conditions .lucide-moon-star { color: #a9c4ff; }
+  .preview-conditions .lucide-timer { color: var(--ready); }
+  .preview-list { overflow-y: auto; scroll-padding-top: 36px; overscroll-behavior: contain; scrollbar-width: thin; }
+  .preview-grid {
+    display: grid;
+    grid-template-columns: 190px minmax(0, 1fr) 201px;
+    gap: 22px;
+    align-items: center;
+    margin: 0 20px;
+    color: var(--text-2);
+  }
+  .preview-head {
+    position: sticky;
+    z-index: 1;
+    top: 0;
+    background: var(--card);
+    padding: 6px 0 8px;
+    color: var(--text-3);
+    border-bottom: 1px solid var(--line);
+  }
+  .preview-scale { position: relative; font-size: 11px; }
+  .preview-scale span { position: absolute; transform: translate(-50%, -50%); }
+  .preview-scale span:first-child { transform: translateY(-50%); }
+  .preview-scale span:last-child { transform: translate(-100%, -50%); }
+  .preview-row { padding: 12px 0; }
+  .preview-row + .preview-row { border-top: 1px solid var(--line); }
+  .preview-name { display: grid; gap: 3px; overflow-wrap: anywhere; }
+  .preview-name strong { font-size: 14px; font-weight: 600; color: var(--text); }
+  .preview-name span { user-select: text; }
+  .preview-windows { display: grid; gap: 6px; }
+  .preview-ranges { display: flex; flex-wrap: wrap; gap: 2px 12px; font-size: 13px; font-weight: 500; color: var(--text); }
+  .unavailable .preview-ranges { color: var(--text-2); font-weight: 400; }
+  .preview-track { position: relative; height: 12px; border-radius: 4px; overflow: hidden; }
+  .preview-track i, .preview-track b { position: absolute; height: 100%; }
+  .preview-track i { background: var(--band); opacity: .25; }
+  .preview-track b { background: var(--state); min-width: 2px; border-radius: 3px; }
+  .preview-track::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(to right, transparent calc(100% - 1px), #ffffff38 0) 0 0 / 25% 100%;
+    pointer-events: none;
+  }
+  .preview-status { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; }
+  .preview-status [role=status] {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 1px 7px;
+    border-radius: 5px;
+    color: var(--state);
+    background: color-mix(in srgb, var(--state) 11%, transparent);
+    font-weight: 500;
+  }
+  .preview-status svg { width: 13px; height: 13px; }
+  .preview-actions, .preview-actions label { display: flex; gap: 6px; align-items: center; }
+  .preview-actions label { margin-right: auto; }
+  .preview-actions input { width: 65px; height: 29px; padding: 3px 5px; text-align: center; color: var(--text); font-size: 13px; }
+  .preview-actions input:invalid { border-color: var(--danger); }
+  .preview-actions .button { color: var(--text); }
+  .preview-actions .button:hover { color: var(--accent-text); }
+  .preview-actions .icon-button:hover { color: var(--danger); background: var(--danger-soft); }
+  .preview-empty { padding: 34px 20px 43px; text-align: center; }
+  .preview-empty svg { width: 32px; height: 32px; color: var(--accent-text); }
+  .preview-empty h3 { margin: 10px 0 4px; }
+  footer { border-top: 1px solid var(--line); padding: 14px 20px; font-size: 14px; }
+  footer p { margin-right: auto; color: var(--text-2); }
+}

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { geometry } from '../../public/atlas/windows.js';
+import { geometry } from '../../src/atlas/windows.js';
 
 test('open respects zero and the site fallback', () => {
   assert.ok(geometry({kind:'open', minAltitude:0}, 30).contains(182, 0));

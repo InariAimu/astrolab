@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { AtlasTextures } from '../../public/atlas/textures.js';
+import { AtlasTextures } from '../../src/atlas/textures.js';
 
 const photo = (id, size = [4096, 2048]) => ({ path: id, work: id, size });
 const tick = () => new Promise(resolve => setImmediate(resolve));

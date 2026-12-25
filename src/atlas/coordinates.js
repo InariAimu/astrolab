@@ -1,12 +1,13 @@
+import { tr } from '../i18n.ts';
 const labels = { lat: '纬度', lon: '经度' };
 const directions = { N: 'lat', S: 'lat', E: 'lon', W: 'lon' };
 const datum = /^WGS[\s-]*84\s*[:，,]?\s*|(?:\(\s*WGS[\s-]*84\s*\)|WGS[\s-]*84)$/;
 
 function normalize(raw) {
   const text = raw.toUpperCase().replace(/[º˚]/g, '°').normalize('NFKC').trim();
-  if (text.length > 200) throw Error('坐标过长');
+  if (text.length > 200) throw Error(tr('坐标过长'));
   const other = text.match(/GCJ[\s-]*0?2|BD[\s-]*0?9|火星坐标|百度坐标/);
-  if (other) throw Error('请先将 ' + other[0] + ' 坐标转换为 WGS84');
+  if (other) throw Error(tr('请先将 {0} 坐标转换为 WGS84', other[0]));
   return text.replace(datum, '').trim()
     .replace(/北[纬緯]/g, 'N').replace(/南[纬緯]/g, 'S')
     .replace(/[东東][经經]/g, 'E').replace(/西[经經]/g, 'W')
@@ -25,25 +26,25 @@ function parts(text) {
   const sign = number.match(/^[+-]/)?.[0];
   const body = number.replace(/^[+-]/, '');
   const match = decimal.exec(body) || minutes.exec(body) || seconds.exec(body);
-  if (!match) throw Error('请检查度、分、秒格式');
+  if (!match) throw Error(tr('请检查度、分、秒格式'));
   const [, d, m = '0', s = '0'] = match;
-  if (+m >= 60 || +s >= 60) throw Error('分和秒须小于 60');
+  if (+m >= 60 || +s >= 60) throw Error(tr('分和秒须小于 60'));
   const negative = direction ? direction === 'S' || direction === 'W' : sign === '-';
-  if (sign && (sign === '-') !== negative) throw Error('正负号与方向冲突');
+  if (sign && (sign === '-') !== negative) throw Error(tr('正负号与方向冲突'));
   const magnitude = +d + (+m + +s / 60) / 60;
   return { axis: directions[direction], value: negative ? -magnitude : magnitude, decimal: match.length === 2 };
 }
 
 function checked(result, axis) {
   const limit = axis === 'lat' ? 90 : 180;
-  if (result.axis && result.axis !== axis) throw Error(labels[axis] + '方向应为 ' + (axis === 'lat' ? 'N 或 S' : 'E 或 W'));
-  if (Math.abs(result.value) > limit) throw Error(labels[axis] + '须在 ±' + limit + '° 内');
+  if (result.axis && result.axis !== axis) throw Error(axis === 'lat' ? tr('纬度方向应为 N 或 S') : tr('经度方向应为 E 或 W'));
+  if (Math.abs(result.value) > limit) throw Error(tr('{0}须在 ±{1}° 内', tr(labels[axis]), limit));
   return result;
 }
 
 export function coordinate(raw, axis) {
   const text = normalize(raw);
-  if (!text) throw Error('请输入' + labels[axis]);
+  if (!text) throw Error(tr('请输入{0}', tr(labels[axis])));
   return checked(parts(text), axis);
 }
 
@@ -73,7 +74,7 @@ export function pastedPair(raw) {
   const text = normalize(raw);
   const separated = text.split(/\s*(?:[,;、]|\r?\n|\t)\s*/);
   if (separated.length > 1) {
-    if (separated.length !== 2 || !separated.every(Boolean)) throw Error('请粘贴一组完整的经纬度');
+    if (separated.length !== 2 || !separated.every(Boolean)) throw Error(tr('请粘贴一组完整的经纬度'));
     return pair(...separated);
   }
   const markers = [...text.matchAll(/[NSEW]/g)];
@@ -83,7 +84,7 @@ export function pastedPair(raw) {
     const split = a.index === 0 ? b.index : a.index + 1;
     return pair(text.slice(0, split).trim(), text.slice(split).trim());
   }
-  if (markers.length > 2) throw Error('请检查经纬度方向');
+  if (markers.length > 2) throw Error(tr('请检查经纬度方向'));
   if (markers.length) return null;
   const tokens = text.split(/\s+/);
   // Prefer a single valid space-separated DMS or DM over a guessed pair.

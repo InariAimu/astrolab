@@ -1,3 +1,6 @@
+import { duration, tr } from './i18n';
+import { desktopCatalog, norm, commonName } from './i18n/targets';
+export { norm };
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 export type Session = [string, string, number, number, string, number, string, string];
 export const roles = { featured: '精选', stack: '原叠', variant: '衍生', archive: '过程稿' };
@@ -37,6 +40,7 @@ export type PlanItem = {
   target?: string; src?: string; custom?: boolean; completed?: boolean;
 };
 export type PlanEdit = { add: PlanItem[] } | { key: string; goal: number } |
+  { key: string; move: -1 | 1 } |
   { key: string; completed: boolean } | { key: string; remove: true };
 export type Mark = { favorite: boolean; note: string; id: string };
 export type Photo = {
@@ -117,7 +121,11 @@ export function observation(db: Library, w: Work, slot: number) {
   return { id, w, t, capture, device, site };
 }
 export type Observation = ReturnType<typeof observation>;
-export const load = () => invoke<Library>('library');
+export async function load() {
+  const db = await invoke<Library>('library');
+  db.catalog = desktopCatalog(db.catalog);
+  return db;
+}
 // The backend waits for locks off the UI thread. Keep successive edits in input order.
 let writes = Promise.resolve();
 export function persist(key: string, value: unknown) {
@@ -127,10 +135,7 @@ export function persist(key: string, value: unknown) {
 }
 export const queue = (db: Library) => (db.entities['plans/queue'] as { items: PlanItem[] })?.items ?? [];
 export const url = (db: Library, im: ImageInfo) => convertFileSrc(db.root + '/' + im.path);
-export const time = (v: number) =>
-  [Math.floor(v / 3600) + 'h', (Math.floor(v / 60) % 60) + 'm', (v % 60) + 's']
-    .filter((x) => !x.startsWith('0'))
-    .join(' ') || '0s';
+export const time = duration;
 export const sum = (rows: Session[]) => rows.reduce((a, r) => a + r[5], 0);
 export const label = (id: string) => id.replace(/^(M|NGC|IC)(\d)/, '$1 $2');
 export const yearOf = (w: Work) => [...new Set(w.times.map((t) => t[0].slice(0, 4)))].join(' · ');
@@ -142,7 +147,6 @@ export const workList = (db: Library) =>
     .filter(([k]) => k.startsWith('works/'))
     .map(([, v]) => v as Work)
     .sort((a, b) => a.order - b.order);
-export const norm = (s: string) => s.toUpperCase().replace(/\s/g, '');
 export const targetKey = (db: Library, tag: string) => db.catalog[norm(tag)]?.[0] ?? norm(tag);
 export const targets = (w: Work) => w.targets ?? [...new Set(w.times.map(t => t[6] || w.id))];
 // Use the original sky key for new entries. Legacy variants can have different
@@ -163,7 +167,15 @@ export function workTags(db: Library, w: Work) {
   const tags = [...targets(w), ...w.mainTargets ?? [], ...w.variants.flatMap(v => v.targets ?? [])];
   return [...new Set(tags.map(tag => targetKey(db, tag)))];
 }
-export const targetLabel = (tags: string[]) => tags.map(label).join(' · ');
+// Canonicalize only known catalog aliases. Free-form target tags stay as entered.
+export const displayTag = (db: Library, tag: string) => db.catalog[norm(tag)]?.[0] ?? tag;
+export const targetTitle = (id: string) => [label(id), commonName(id)].filter(Boolean).join(' ');
+export const targetLabel = (tags: string[]) => tags.map(targetTitle).join(' · ');
+export function planTitle(item: PlanItem) {
+  if (item.custom) return item.name.replace(/^自选坐标(?= |$)/, tr('自选坐标'));
+  const tag = item.target ?? item.id;
+  return item.name === label(tag) ? targetTitle(tag) : item.name;
+}
 export const photos = (db: Library, w: Work): Photo[] =>
   [w, ...w.variants].map((im) => {
     const id = im.src || w.id;
@@ -171,7 +183,7 @@ export const photos = (db: Library, w: Work): Photo[] =>
       id,
       work: w,
       im: { ...im, seconds: im.seconds ?? w.seconds, role: im.role ?? (im.src ? 'variant' : 'featured'),
-        targets: (im.src ? im.targets : w.mainTargets) ?? targets(w) },
+        targets: ((im.src ? im.targets : w.mainTargets) ?? targets(w)).map(t => displayTag(db, t)) },
       width: im.size[0],
       height: im.size[1],
       url: url(db, im),

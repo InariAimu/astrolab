@@ -12,12 +12,10 @@ import {
   Heart,
   Search,
   Folder,
-  Cloud,
   Minus,
   Maximize2,
   X,
   Settings2,
-  Terminal,
   Pencil,
   Telescope,
   Check,
@@ -27,7 +25,7 @@ import { type PreviewSize } from './PhotoWall';
 import { Gallery, GroupView, organize, type Axis, type Depth } from './Gallery';
 import { Sites } from './Sites';
 import { PatchSuggestions, Plans } from './Plans';
-import Settings, { McpStatus } from './Settings';
+import Settings, { McpStatus, type SettingsTab } from './Settings';
 import { CaptureEditor, Equipment } from './Equipment';
 import Lightbox from './Lightbox';
 import { SyncStatus, useGallerySync } from './Sync';
@@ -37,6 +35,7 @@ import {
   PlanEdit,
   PlanItem,
   devices,
+  displayTag,
   sites,
   workTags,
   targetKey,
@@ -49,7 +48,6 @@ import {
   load,
   workList,
   photos,
-  astroView,
   persist,
   queue,
   label,
@@ -58,11 +56,15 @@ import {
   statsOf,
   filename,
 } from './data';
+import { errorText, tr, useLocale } from './i18n';
+import { SkyAtlas, type AtlasSession, type PlanOrigin } from './atlas/SkyAtlas';
+import './atlas/coordinate-fields.js';
 import './studio.css';
 import './style.css';
 import './equipment.css';
 
-type Page = 'library' | 'log' | 'sky' | 'plan' | 'sites' | 'devices' | 'settings' | 'sync' | 'mcp';
+type Page = 'library' | 'log' | 'sky' | 'plan' | 'sites' | 'devices' | 'settings';
+type PageFocus = { target?: string | PlanItem; origin?: PlanOrigin };
 type Viewer = { id: string; ids: string[]; index: number };
 function viewerFor(id: string, list: string[]): Viewer {
   const ids = [...new Set(list)];
@@ -89,12 +91,15 @@ function DatabaseWait() {
   if (!waiting) return null;
   const modal = Array.from(document.querySelectorAll('dialog[open]')).at(-1);
   return createPortal(
-    <div className="toast database-wait" role="status">其他任务正在使用本地数据库，请稍候。应用会自动重试。</div>,
+    <div className="toast database-wait" role="status">{tr('其他任务正在使用本地数据库，请稍候。应用会自动重试。')}</div>,
     modal ?? document.body,
   );
 }
 
 function App() {
+  const locale = useLocale();
+  const [tab, setTab] = useState<SettingsTab>('general');
+  const atlasSession = useRef<AtlasSession | undefined>(undefined);
   const [db, setDb] = useState<Library>();
   const [page, setPage] = useState<Page>('library');
   const [year, setYear] = useState('');
@@ -110,11 +115,10 @@ function App() {
   const [deviceFilter, setDeviceFilter] = useState('');
   const [editing, setEditing] = useState<Observation>();
   const [viewer, setViewer] = useState<Viewer>();
-  const [focus, setFocus] = useState<string | PlanItem | null>('');
+  const [focus, setFocus] = useState<PageFocus>({});
   const [message, setMessage] = useState('');
   const [drafts, setDrafts] = useState(() => new Map<string, string>());
   const input = useRef<HTMLInputElement>(null);
-  const frame = useRef<HTMLIFrameElement>(null);
   const counter = useRef(0);
   const refresh = useCallback(async () => {
     const id = ++counter.current;
@@ -122,14 +126,16 @@ function App() {
     if (id === counter.current) setDb(lib);
   }, []);
   const report = (e: unknown) => setMessage(String(e));
-  const editPlan = useCallback((change: PlanEdit) => {
-    void persist('planEdit', change).then(refresh).catch(report);
+  const editPlan = useCallback(async (change: PlanEdit) => {
+    try {
+      await persist('planEdit', change);
+      await refresh();
+      return true;
+    } catch (error) {
+      report(error);
+      return false;
+    }
   }, [refresh]);
-  useEffect(() => {
-    // Refresh the live sky after a lightbox edit or remote sync without
-    // remounting it and losing the selected field, time and temporary site.
-    if (db) frame.current?.contentWindow?.postMessage({ type: 'plans', items: queue(db) }, location.origin);
-  }, [db]);
   const sync = useGallerySync(db?.sync, refresh);
   useEffect(() => {
     void refresh().catch(report);
@@ -152,39 +158,8 @@ function App() {
     };
   }, [db, refresh]);
   useEffect(() => {
-    function receive(e: MessageEvent) {
-      if (!frame.current || e.origin !== location.origin || e.source !== frame.current.contentWindow) return;
-      if (e.data?.type === 'skyData' && e.ports[0]) {
-        const port = e.ports[0];
-        const { path, edge, refresh, work, id } = e.data;
-        const result = e.data.grid
-          ? invoke<ArrayBuffer>('sky_grid', { work, id, path })
-          : invoke<ArrayBuffer>('sky_preview', { path, edge, refresh });
-        void result.then(bytes => port.postMessage(bytes, [bytes]))
-          .catch(error => port.postMessage(String(error)))
-          .finally(() => port.close());
-        return;
-      }
-      if (e.data?.type === 'viewPhoto') {
-        const { id, ids } = e.data;
-        if (typeof id === 'string' && Array.isArray(ids) && ids.every((v) => typeof v === 'string'))
-          setViewer(viewerFor(id, ids));
-        return;
-      }
-      if (e.data?.type === 'manageSites') return go('sites');
-      if (e.data?.type === 'managePlans') return go('plan');
-      if (e.data?.type === 'planEdit') return editPlan(e.data.change);
-      if (e.data?.type !== 'setting') return;
-      const { key, value } = e.data;
-      if (!['layers', 'skySelection'].includes(key)) return;
-      void persist(key, value).then(refresh).catch(report);
-    }
-    window.addEventListener('message', receive);
-    return () => window.removeEventListener('message', receive);
-  }, [refresh, editPlan]);
-  useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (viewer || document.querySelector('dialog[open]')) return;
+      if (viewer || e.defaultPrevented || document.querySelector('dialog[open]')) return;
       if (e.key === 'Escape') setMessage('');
       if (e.ctrlKey && e.key === 'f') {
         input.current?.focus();
@@ -194,8 +169,9 @@ function App() {
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
   }, [viewer]);
-  function go(to: Page, yr = '', id: string | PlanItem | null = '') {
+  function go(to: Page, yr = '', nextFocus: PageFocus = {}) {
     setPage(to);
+    if (to === 'settings') setTab('general');
     setYear(yr);
     setViewer(undefined);
     setSearch('');
@@ -204,13 +180,12 @@ function App() {
     setDeviceFilter('');
     setSiteFilter('');
     setStackId('');
-    setFocus(id);
+    setFocus(nextFocus);
   }
   const works = db ? workList(db) : [];
   const years = [...new Set(works.flatMap((w) => w.times.map((t) => t[0].slice(0, 4))))].sort().reverse();
   const places = db ? sites(db) : [];
   const equipment = db ? devices(db) : [];
-  const defaultDevice = equipment.find((d) => d.active && d.id === db?.prefs.defaultDevice);
   const observations = db ? works.flatMap((w) => w.times.map((_, slot) => observation(db, w, slot))) : [];
   const rows = observations.filter(({ t, device, site }) =>
     t[0].startsWith(year) && (!filter || t[4] === filter) &&
@@ -278,25 +253,9 @@ function App() {
   const pages: Page[] = ['library', 'log'];
   const log = page === 'log';
   const inSky = page === 'sky';
-  const push = () => {
-    if (db)
-      frame.current?.contentWindow?.postMessage(
-        {
-          type: 'init',
-          works: astroView(db),
-          sites: places.filter(s => s.active),
-          catalog: db.catalog,
-          prefs: { ...db.prefs, queue: queue(db) },
-          focus,
-          showQueue: focus === null,
-        },
-        location.origin,
-      );
-  };
-  function locatePhoto(id: string) {
-    if (!inSky) return go('sky', '', id);
-    frame.current?.contentWindow?.postMessage({ type: 'locate', id }, location.origin);
-    setViewer(undefined);
+  function openSettings(tab: SettingsTab) {
+    go('settings');
+    setTab(tab);
   }
   return (
     <div className="app-shell">
@@ -305,16 +264,16 @@ function App() {
           <img className="brand-mark" src="/zhipu-pixel.png" alt="" />
           <strong className="brand-name">AstroLab</strong>
         </div>
-        {db && <McpStatus db={db} refresh={refresh} report={report} open={() => go('mcp')} />}
-        {db && <SyncStatus sync={sync} view={db.sync} openSettings={() => go('sync')} />}
+        {db && <McpStatus db={db} refresh={refresh} report={report} open={() => openSettings('mcp')} />}
+        {db && <SyncStatus sync={sync} view={db.sync} openSettings={() => openSettings('sync')} />}
         <div className="window-controls">
-          <button aria-label="最小化" onClick={() => win.minimize()}>
+          <button aria-label={tr('最小化')} onClick={() => win.minimize()}>
             <Minus />
           </button>
-          <button aria-label="最大化" onClick={() => win.toggleMaximize()}>
+          <button aria-label={tr('最大化')} onClick={() => win.toggleMaximize()}>
             <Maximize2 />
           </button>
-          <button aria-label="关闭窗口" className="window-close" onClick={() => win.close()}>
+          <button aria-label={tr('关闭窗口')} className="window-close" onClick={() => win.close()}>
             <X />
           </button>
         </div>
@@ -323,13 +282,13 @@ function App() {
         <>
           <aside className="sidebar" inert={!!selected}>
             <div className="sidebar-top">
-              {nav('library', '作品库', Images, db.stats.images)}
-              {nav('sky', '星图', Orbit)}
-              {nav('log', '观测日志', CalendarDays, db.stats.sessions)}
-              {nav('plan', '拍摄计划', CalendarClock, queue(db).filter(q => !q.completed).length)}
-              {nav('devices', '拍摄设备', Telescope, equipment.length)}
-              {nav('sites', '拍摄地点', MapPin, places.length)}
-              <div className="section-label">拍摄年份</div>
+              {nav('library', tr('作品库'), Images, db.stats.images)}
+              {nav('sky', tr('星图'), Orbit)}
+              {nav('log', tr('观测日志'), CalendarDays, db.stats.sessions)}
+              {nav('plan', tr('拍摄计划'), CalendarClock, queue(db).filter(q => !q.completed).length)}
+              {nav('devices', tr('拍摄设备'), Telescope, equipment.length)}
+              {nav('sites', tr('拍摄地点'), MapPin, places.length)}
+              <div className="section-label">{tr('拍摄年份')}</div>
               {years.map((y) =>
                 nav(
                   'library',
@@ -339,20 +298,16 @@ function App() {
                   y,
                 ),
               )}
-              <div className="section-label">连接</div>
-              {nav('mcp', 'Agent 访问', Terminal)}
-              {nav('sync', '多设备同步', Cloud)}
             </div>
             <div className="sidebar-bottom">
-              {nav('settings', '设置', Settings2)}
+              {nav('settings', tr('设置'), Settings2)}
               <div className="sidebar-status">
                 <span>
-                  <i className="status-dot" /> 本地图库已就绪
+                  <i className="status-dot" /> {tr('本地图库已就绪')}
                 </span>
                 <span>
-                  {db.stats.frames.toLocaleString()} 帧 · {time(db.stats.seconds)}
+                  {tr('{0} 帧', db.stats.frames)} · {time(db.stats.seconds)}
                 </span>
-                {defaultDevice && <span className="device-name" title="默认拍摄设备">{defaultDevice.name}</span>}
               </div>
             </div>
           </aside>
@@ -362,16 +317,16 @@ function App() {
               <>
                 <div className="page-header">
                   <div className="bar">
-                    <h1>{log ? '观测日志' : year || '作品库'}</h1>
+                    <h1>{log ? tr('观测日志') : year || tr('作品库')}</h1>
                     <small>
                       {log
-                        ? logs.length + ' 段 · ' + time(sum(entries))
-                        : gallery.ids.length + ' 张 · ' + time(gallery.seconds) + ' · 全库 ' + db.stats.images + ' 张'}
+                        ? tr('{0} 段观测', logs.length) + ' · ' + time(sum(entries))
+                        : tr('{0} 张图片', gallery.ids.length) + ' · ' + time(gallery.seconds) + ' · ' + tr('全库 {0} 张', db.stats.images)}
                     </small>
                   </div>
                   <button className="button primary" onClick={() => go('sky')}>
                     <Orbit />
-                    打开星图
+                    {tr('打开星图')}
                   </button>
                 </div>
                 <div className="scroll">
@@ -381,60 +336,60 @@ function App() {
                       <input
                         ref={input}
                         type="search"
-                        aria-label="搜索"
+                        aria-label={tr('搜索')}
                         value={search}
-                        placeholder="搜索天体、日期、滤镜或备注…"
+                        placeholder={tr('搜索天体、日期、滤镜或备注…')}
                         onChange={(e) => setSearch(e.target.value)}
                       />
                       <kbd>Ctrl F</kbd>
                     </div>
-                    <select className="device-filter" aria-label="拍摄设备" value={deviceFilter} onChange={(e) => setDeviceFilter(e.target.value)}>
-                      <option value="">全部设备</option>
-                      {equipment.map((d) => <option key={d.id} value={d.id}>{d.name}{d.active ? '' : '（已停用）'}</option>)}
-                      <option value="?">未指定设备</option>
+                    <select className="device-filter" aria-label={tr('拍摄设备')} value={deviceFilter} onChange={(e) => setDeviceFilter(e.target.value)}>
+                      <option value="">{tr('全部设备')}</option>
+                      {equipment.map((d) => <option key={d.id} value={d.id}>{d.name}{d.active ? '' : tr('（已停用）')}</option>)}
+                      <option value="?">{tr('未指定设备')}</option>
                     </select>
-                    {log && <select className="device-filter" aria-label="拍摄地点" value={siteFilter} onChange={e => setSiteFilter(e.target.value)}>
-                      <option value="">全部地点</option>
-                      {places.map(s => <option key={s.id} value={s.id}>{s.name}{s.active ? '' : '（已停用）'}</option>)}
-                      <option value="?">未指定地点</option>
+                    {log && <select className="device-filter" aria-label={tr('拍摄地点')} value={siteFilter} onChange={e => setSiteFilter(e.target.value)}>
+                      <option value="">{tr('全部地点')}</option>
+                      {places.map(s => <option key={s.id} value={s.id}>{s.name}{s.active ? '' : tr('（已停用）')}</option>)}
+                      <option value="?">{tr('未指定地点')}</option>
                     </select>}
-                    <select aria-label="滤镜" value={filter} onChange={(e) => setFilter(e.target.value)}>
-                      <option value="">全部滤镜</option>
+                    <select aria-label={tr('滤镜')} value={filter} onChange={(e) => setFilter(e.target.value)}>
+                      <option value="">{tr('全部滤镜')}</option>
                       {[...new Set(works.flatMap((w) => w.times.map((t) => t[4])))].map((f) => (
                         <option key={f}>{f}</option>
                       ))}
                     </select>
                     {!log && (
                       <>
-                        <select aria-label="组织方式" value={axis} onChange={e => setAxis(e.target.value as Axis)}>
-                          <option value="work">按作品</option><option value="target">按目标</option><option value="date">按拍摄日期</option>
+                        <select aria-label={tr('组织方式')} value={axis} onChange={e => setAxis(e.target.value as Axis)}>
+                          <option value="work">{tr('按作品')}</option><option value="target">{tr('按目标')}</option><option value="date">{tr('按拍摄日期')}</option>
                         </select>
-                        <select aria-label="展示层级" value={depth} onChange={e => setDepth(e.target.value as Depth)}>
-                          <option value="cover">仅封面</option><option value="featured">精选成片</option><option value="all">全部图片</option>
+                        <select aria-label={tr('展示层级')} value={depth} onChange={e => setDepth(e.target.value as Depth)}>
+                          <option value="cover">{tr('仅封面')}</option><option value="featured">{tr('精选成片')}</option><option value="all">{tr('全部图片')}</option>
                         </select>
                         <select
-                          aria-label="视图"
+                          aria-label={tr('视图')}
                           value={wall ? 'wall' : 'cards'}
                           onChange={(e) => setWall(e.target.value === 'wall')}
                         >
-                          <option value="wall">照片墙密铺</option>
-                          <option value="cards">卡片视图</option>
+                          <option value="wall">{tr('照片墙密铺')}</option>
+                          <option value="cards">{tr('卡片视图')}</option>
                         </select>
                         <select
-                          aria-label="图片大小"
+                          aria-label={tr('图片大小')}
                           value={size}
                           onChange={(e) => setSize(e.target.value as PreviewSize)}
                         >
-                          <option value="normal">小</option>
-                          <option value="large">中</option>
-                          <option value="xlarge">大</option>
+                          <option value="normal">{tr('小')}</option>
+                          <option value="large">{tr('中')}</option>
+                          <option value="xlarge">{tr('大')}</option>
                         </select>
                         <div className="seg">
                           <button aria-pressed={!favs} onClick={() => setFavs(false)}>
-                            全部
+                            {tr('全部')}
                           </button>
                           <button aria-pressed={favs} onClick={() => setFavs(true)}>
-                            <Heart /> 收藏
+                            <Heart /> {tr('收藏')}
                           </button>
                         </div>
                       </>
@@ -443,14 +398,14 @@ function App() {
                   {!(log ? logs : gallery.ids).length ? (
                     <p className="empty">
                       {works.length
-                        ? '未找到匹配的记录'
-                        : '图库为空。可直接浏览星图，或在「多设备同步」中获取已有作品。'}
+                        ? tr('未找到匹配的记录')
+                        : tr('图库为空。可直接浏览星图，或在「设置 → 多设备同步」中获取已有作品。')}
                     </p>
                   ) : log ? (
                     <table>
                       <thead>
                         <tr>
-                          {['日期 · 北京时间', '拍摄时段', '目标', '拍摄设备', '拍摄地点', '环境温度', '滤镜', '入选 / 收到', '有效曝光', ''].map(
+                          {[tr('日期 · 北京时间'), tr('拍摄时段'), tr('目标'), tr('拍摄设备'), tr('地点'), tr('环境温度'), tr('滤镜'), tr('入选 / 收到'), tr('有效曝光'), ''].map(
                             (h) => (
                               <th key={h}>{h}</th>
                             ),
@@ -468,7 +423,7 @@ function App() {
                               {t[0].slice(11)} – {t[1].slice(11)}
                               {t[0].slice(0, 10) !== t[1].slice(0, 10) ? ' +1' : ''}
                             </td>
-                            <td>{label(t[6])}</td>
+                            <td>{label(displayTag(db, t[6]))}</td>
                             <td><span className="device-name" title={device?.name}>{device?.name || '—'}</span></td>
                             <td><span className="device-name" title={site?.name}>{site?.name || '—'}</span></td>
                             <td>{capture?.ambientC != null ? capture.ambientC + ' °C' : '—'}</td>
@@ -478,7 +433,7 @@ function App() {
                             </td>
                             <td>{time(t[5])}</td>
                             <td>
-                              <button className="icon-button" title="编辑拍摄参数" aria-label={'编辑拍摄参数 ' + t[0]}
+                              <button className="icon-button" title={tr('编辑拍摄参数')} aria-label={tr('编辑拍摄参数 ') + t[0]}
                                 onClick={(e) => { e.stopPropagation(); setEditing(logs[i]); }}><Pencil /></button>
                             </td>
                           </tr>
@@ -492,16 +447,19 @@ function App() {
               </>
             )}
             {inSky && (
-              <iframe title="星图" ref={frame} key={[sync.skyRevision, db.prefs.worksRevision, db.prefs.sitesRevision].join(':')} onLoad={push} src="/atlas/index.html" />
+              <SkyAtlas db={db} locale={locale} session={atlasSession} focus={focus}
+                viewPhoto={actions.open} manageSites={() => go('sites')} managePlans={origin => go('plan', '', { origin })}
+                editPlan={editPlan} save={(key, value) => void persist(key, value).then(refresh).catch(report)} />
             )}
-            {page === 'plan' && <Plans db={db} edit={editPlan} sky={item => go('sky', '', item)}
-              preview={() => go('sky', '', null)} view={id => actions.open(id, [id])} />}
+            {page === 'plan' && <Plans db={db} origin={focus.origin} edit={editPlan} sky={target => go('sky', '', { target })}
+              manageSites={() => go('sites')} view={id => actions.open(id, [id])}
+              select={(siteId, windowId) => void persist('skySelection', { siteId, windowId }).then(refresh).catch(report)} />}
             {page === 'devices' && <Equipment db={db} rows={observations} refresh={refresh} report={report}
               viewLog={(id) => { go('log'); setDeviceFilter(id); }} />}
             {page === 'sites' && <Sites db={db} rows={observations} refresh={refresh} report={report}
               viewLog={id => { go('log'); setSiteFilter(id); }} />}
-            {!inSky && page !== 'plan' && page !== 'sites' && page !== 'devices' && !pages.includes(page) && (
-              <Settings key={page} mode={page} sync={sync} db={db} refresh={refresh} report={report} />
+            {page === 'settings' && (
+              <Settings tab={tab} onTab={setTab} sync={sync} db={db} refresh={refresh} report={report} />
             )}
           </main>
           {selected && viewer && (
@@ -521,38 +479,38 @@ function App() {
             >
               <section className="metadata" key={selected.id}>
                 <div className="bar version-info">
-                  <span>{roles[selected.im.role]}</span>
+                  <span>{tr(roles[selected.im.role])}</span>
                   {selected.im.group && <small>{selected.im.group}</small>}
-                  {versions.length > 1 && <select aria-label="当前版本" value={selected.id} onChange={e => choose(e.target.value)}>
-                    {versions.map(p => <option key={p.id} value={p.id}>{p.im.label || '主图'}</option>)}
+                  {versions.length > 1 && <select aria-label={tr('当前版本')} value={selected.id} onChange={e => choose(e.target.value)}>
+                    {versions.map(p => <option key={p.id} value={p.id}>{p.im.label || tr('主图')}</option>)}
                   </select>}
                 </div>
                 <p>{targetLabel(selected.im.targets)}</p>
                 <p className="mono">{filename(selected)}</p>
                 <h1>{statsOf(selected)}</h1>
                 <p>
-                  {selected.im.frames ?? selected.work.times.reduce((n, r) => n + r[2], 0)} 帧 ×{' '}
+                  {tr('{0} 帧', selected.im.frames ?? selected.work.times.reduce((n, r) => n + r[2], 0))} ×{' '}
                   {selected.im.seconds} s · {selected.width} × {selected.height}
                 </p>
                 <p>{selected.im.kind}</p>
                 {selected.im.range && (
-                  <p>网格范围 {selected.im.range.map((n) => time(n * selected.im.seconds)).join(' – ')}</p>
+                  <p>{tr('网格范围')} {selected.im.range.map((n) => time(n * selected.im.seconds)).join(' – ')}</p>
                 )}
-                <h2>坐标解算</h2>
+                <h2>{tr('坐标解算')}</h2>
                 <p>
                   {selected.im.solution} {selected.im.rms != null ? ' · RMS ' + selected.im.rms + ' px' : ''}
                 </p>
-                <p>切平面中心 {selected.im.sky.map((n) => n.toFixed(5) + '°').join(' / ')}</p>
-                <h2>全组拍摄记录 · 北京时间</h2>
+                <p>{tr('切平面中心')} {selected.im.sky.map((n) => n.toFixed(5) + '°').join(' / ')}</p>
+                <h2>{tr('全组拍摄记录 · 北京时间')}</h2>
                 {observations.filter((r) => r.w.id === selected.work.id).map((row) => {
                   const { t, capture, device, site } = row;
                   return (
-                    <button className="capture-row" key={row.id} onClick={() => setEditing(row)} title="查看设备说明和编辑拍摄参数">
+                    <button className="capture-row" key={row.id} onClick={() => setEditing(row)} title={tr('查看设备说明和编辑拍摄参数')}>
                       <span className="session">
-                        <span>{t[0].replace('T', ' ').slice(0, 16)} · {t[4]} · {label(t[6])}</span>
+                        <span>{t[0].replace('T', ' ').slice(0, 16)} · {t[4]} · {label(displayTag(db, t[6]))}</span>
                         <strong>{time(t[5])}</strong>
                       </span>
-                      <small><span className="device-name">{device?.name || '未指定设备'}</span>
+                      <small><span className="device-name">{device?.name || tr('未指定设备')}</span>
                         {site && <span className="device-name">{site.name}</span>}
                         {capture?.ambientC != null && <span>{capture.ambientC} °C</span>}<Pencil /></small>
                     </button>
@@ -560,23 +518,23 @@ function App() {
                 })}
                 <PatchSuggestions db={db!} work={selected.work} edit={editPlan} open={() => go('plan')} />
                 <div className="bar actions">
-                  <button className="button primary" onClick={() => locatePhoto(selected.id)}>
-                    <MapPin /> 星图定位
+                  <button className="button primary" onClick={() => go('sky', '', { target: selected.id })}>
+                    <MapPin /> {tr('星图定位')}
                   </button>
                   <button
                     className="button secondary"
                     onClick={() => mark(selected, { favorite: !selected.mark.favorite }).catch(report)}
                   >
                     <Heart fill={selected.mark.favorite ? 'currentColor' : 'none'} />
-                    {selected.mark.favorite ? '已收藏' : '收藏'}
+                    {selected.mark.favorite ? tr('已收藏') : tr('收藏')}
                   </button>
                 </div>
-                <h2>作品备注</h2>
+                <h2>{tr('作品备注')}</h2>
                 <textarea
                   maxLength={3000}
                   value={draft}
                   onChange={(e) => setDrafts(new Map(drafts).set(selected.id, e.target.value))}
-                  placeholder="记录拍摄条件、处理取舍或下次补拍想法"
+                  placeholder={tr('记录拍摄条件、处理取舍或下次补拍想法')}
                 />
                 <button
                   className="button secondary small"
@@ -584,7 +542,7 @@ function App() {
                   onClick={() => mark(selected, { note: draft }).catch(report)}
                 >
                   <Check />
-                  保存备注
+                  {tr('保存备注')}
                 </button>
                 <details>
                   <summary>SHA-256</summary>
@@ -596,12 +554,12 @@ function App() {
           {editing && <CaptureEditor db={db} row={editing} refresh={refresh} close={() => setEditing(undefined)} />}
         </>
       ) : (
-        <p className="empty">正在打开本地数据库…</p>
+        <p className="empty">{tr('正在打开本地数据库…')}</p>
       )}
       <DatabaseWait />
       {message && (
         <button className="toast" role="alert" onClick={() => setMessage('')}>
-          {message} <X />
+          {errorText(message)} <X />
         </button>
       )}
     </div>

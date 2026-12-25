@@ -1,25 +1,15 @@
+import { invoke } from '@tauri-apps/api/core';
+
 // Keys for photo pixels are content-addressed. Two versions of the same photo
 // can still have different exposure data, so grids are keyed by version.
 const edges = [64, 256, 512, 1024, 2048];
 const budget = 128 * 1024 * 1024;
 
-function request(args) {
-  const { port1, port2 } = new MessageChannel();
-  return new Promise((resolve, reject) => {
-    port1.onmessage = ({ data }) => {
-      port1.close();
-      if (data instanceof ArrayBuffer) resolve(data);
-      else reject(new Error(String(data)));
-    };
-    parent.postMessage({ type: 'skyData', ...args }, location.origin, [port2]);
-  });
-}
-
 async function load({ image, edge, grid, width, height }) {
   const { path, work, src } = image;
   if (grid) {
     const values = image.grid
-      ? new Uint16Array(await request({ grid: true, work, id: src || work, path }))
+      ? new Uint16Array(await invoke('sky_grid', { work, id: src || work, path }))
       : null;
     if (values && values.length !== width * height) throw new Error('曝光网格尺寸不符');
     return { values, close() { if (this.overlay) this.overlay.width = 0; } };
@@ -33,7 +23,7 @@ async function load({ image, edge, grid, width, height }) {
     return createImageBitmap(original);
   }
   for (const refresh of [false, true]) {
-    const bytes = await request({ path, edge, refresh });
+    const bytes = await invoke('sky_preview', { path, edge, refresh });
     try {
       const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/webp' }));
       if (bitmap.width === width && bitmap.height === height) return bitmap;

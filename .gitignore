@@ -84,3 +84,4 @@ registration.csv
 !/public/zhipu-pixel.png
 !/src-tauri/icons/icon.png
 !/src-tauri/icons/icon.ico
+!/docs/images/*.webp

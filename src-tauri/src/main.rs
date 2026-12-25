@@ -75,7 +75,11 @@ async fn save(key: String, value: Value) -> Result<(), String> {
     database_task(move || update(&mut db(&root()?, false)?, &key, value)).await
 }
 #[tauri::command]
-async fn export_original(window: tauri::Window, id: String) -> Result<bool, String> {
+async fn export_original(
+    window: tauri::Window,
+    id: String,
+    locale: Option<String>,
+) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<bool> {
         ensure!(astrolab_sync::valid_id(&id), "无效的版本编号");
         let root = root()?;
@@ -85,11 +89,13 @@ async fn export_original(window: tauri::Window, id: String) -> Result<bool, Stri
             })?;
         let ext = media::extension(&rel)?;
         let format = if ext == "webp" { "WebP" } else { "PNG" };
+        let english = locale.as_deref() == Some("en");
+        let original = if english { "Original" } else { "原图" };
         let Some(dest) = rfd::FileDialog::new()
             .set_parent(&window)
-            .set_title("导出原图")
+            .set_title(if english { "Export Original" } else { "导出原图" })
             .set_file_name(format!("{id}.{ext}"))
-            .add_filter(format!("{format} 原图"), &[ext])
+            .add_filter(format!("{format} {original}"), &[ext])
             .save_file()
         else {
             return Ok(false);

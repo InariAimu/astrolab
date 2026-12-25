@@ -210,6 +210,18 @@ fn edit_plan(tx: &Connection, change: Value) -> Result<()> {
             items.remove(i);
         } else if let Some(done) = change["completed"].as_bool() {
             items[i]["completed"] = json!(done);
+        } else if let Some(step) = change["move"].as_i64() {
+            // Keep completed entries in place and reorder the latest pending queue.
+            let pending = |&j: &usize| items[j]["completed"] != true;
+            ensure!(pending(&i), "计划已变更，请刷新后重试");
+            let neighbor = match step {
+                -1 => (0..i).rev().find(pending),
+                1 => (i + 1..items.len()).find(pending),
+                _ => None,
+            };
+            if let Some(j) = neighbor {
+                items.swap(i, j);
+            }
         } else {
             let seconds = change["goal"].as_u64().context("目标曝光无效")?;
             ensure!(

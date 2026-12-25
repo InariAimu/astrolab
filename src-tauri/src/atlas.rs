@@ -5,7 +5,7 @@ use std::io::{Cursor, Write};
 use std::path::Path;
 use tauri::ipc::Response;
 
-// Shared across iframe lifetimes. Leaving the atlas cannot cancel an in-progress decoder.
+// Shared across atlas mounts. Leaving the atlas cannot cancel an in-progress decoder.
 static DECODERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
 fn preview(root: &Path, path: &str, edge: u32, refresh: bool) -> Result<Vec<u8>> {

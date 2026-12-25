@@ -9,7 +9,7 @@ fn main() {
     let raw = fs::read_to_string("../public/atlas/CAT.js").unwrap();
     let cat: Value =
         serde_json::from_str(raw.split_once('=').unwrap().1.trim().trim_end_matches(';')).unwrap();
-    let names: BTreeMap<String, String> =
+    let names: BTreeMap<String, Value> =
         serde_json::from_str(include_str!("src/target_names.json")).unwrap();
     let mut aliases = BTreeMap::new();
     for row in cat["dso"].as_array().unwrap() {
@@ -22,7 +22,8 @@ fn main() {
     for id in names.keys().chain(aliases.keys()) {
         let tags: Vec<_> = std::iter::once(id)
             .chain(aliases.get(id))
-            .chain(names.get(id))
+            .map(String::as_str)
+            .chain(names.get(id).map(|v| v["zh-CN"].as_str().unwrap()))
             .collect();
         for tag in &tags {
             index.insert(tag.to_uppercase(), tags.clone());

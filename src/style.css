@@ -186,11 +186,6 @@ select:hover {
   width: 14px;
   height: 14px;
 }
-iframe {
-  width: 100%;
-  height: 100%;
-  border: 0;
-}
 .empty {
   margin: auto;
   padding: 100px 14px;
@@ -403,3 +398,18 @@ main { min-width: 0; }
 .metadata .actions { margin: 14px 0; }
 .metadata .session strong { flex: none; }
 .metadata textarea { min-height: 64px; }
+.settings-layout { display: flex; min-height: 0; flex: 1; }
+.settings-layout nav { width: 188px; padding: 16px 12px; border-right: 1px solid var(--line); }
+.settings-layout .nav-item { font-size: 13px; }
+.settings-layout .scroll { padding: 24px 30px; min-width: 0; }
+.settings h2 svg { color: var(--text-2); width: 18px; height: 18px; }
+.language-row { display: flex; align-items: center; justify-content: space-between; padding-bottom: 20px; border-bottom: 1px solid var(--line); }
+.language-row h2, .language-row h2 label { margin: 0; color: inherit; font-size: 15px; }
+.language-row select { min-width: 155px; }
+.library-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 22px 0; }
+.library-stats strong { display: block; font-size: 19px; margin-top: 4px; font-weight: 500; }
+.comparison > div, .settings form { min-width: 0; }
+.settings form .bar, .metadata .actions { flex-wrap: wrap; }
+:lang(en) .gallery-toolbar { gap: 6px; }
+:lang(en) .gallery-toolbar select { padding-inline: 6px; }
+:lang(en) .version-badge { font-size: 11px; }

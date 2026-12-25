@@ -37,6 +37,28 @@ fn readers_keep_their_snapshot_and_a_waiting_writer_resumes() -> anyhow::Result<
     Ok(())
 }
 
+#[test]
+fn moving_a_plan_preserves_completed_slots_and_recent_edits() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut c = db(dir.path(), false)?;
+    let item = |key| json!({"key":key,"id":key,"name":key,"patch":"","ra":1,"dec":2,"goal":900});
+    update(
+        &mut c,
+        "planEdit",
+        json!({"add":[item("a"),item("b"),item("c")]}),
+    )?;
+    update(&mut c, "planEdit", json!({"key":"b","completed":true}))?;
+    update(&mut c, "planEdit", json!({"key":"a","goal":1200}))?;
+    update(&mut c, "planEdit", json!({"key":"a","move":1}))?;
+    let rows = &entities(&c)?["plans/queue"]["items"];
+    assert_eq!(rows[0]["key"], "c");
+    assert_eq!(rows[1]["key"], "b");
+    assert_eq!(rows[2]["goal"], 1200);
+    update(&mut c, "planEdit", json!({"key":"a","move":-1}))?;
+    assert_eq!(entities(&c)?["plans/queue"]["items"][0]["key"], "a");
+    Ok(())
+}
+
 #[tokio::test]
 async fn offline_changes_conflict_and_resume() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;

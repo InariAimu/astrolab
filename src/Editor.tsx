@@ -1,3 +1,4 @@
+import { errorText, tr } from './i18n';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 import type { Library } from './data';
@@ -30,12 +31,12 @@ export function Editor({ title, children, close, save }: ModalProps) {
           setBusy(false);
         }
       }}>
-        <header><h2>{title}</h2><button type="button" className="icon-button" aria-label="关闭" disabled={busy} onClick={close}><X /></button></header>
+        <header><h2>{title}</h2><button type="button" className="icon-button" aria-label={tr('关闭')} disabled={busy} onClick={close}><X /></button></header>
         <div className="equipment-fields">{children}</div>
-        {error && <p role="alert">{error}</p>}
+        {error && <p role="alert">{errorText(error)}</p>}
         <footer>
-          <button type="button" className="button ghost" disabled={busy} onClick={close}>取消</button>
-          <button className="button primary" type="submit" disabled={busy}>{busy ? '保存中…' : '保存'}</button>
+          <button type="button" className="button ghost" disabled={busy} onClick={close}>{tr('取消')}</button>
+          <button className="button primary" type="submit" disabled={busy}>{busy ? tr('保存中…') : tr('保存')}</button>
         </footer>
       </form>
     </dialog>
