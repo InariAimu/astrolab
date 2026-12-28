@@ -22,7 +22,8 @@ import {
   MapPin,
 } from 'lucide-react';
 import { type PreviewSize } from './PhotoWall';
-import { Gallery, GroupView, organize, type Axis, type Depth } from './Gallery';
+import { Gallery, GroupView } from './Gallery';
+import { organize, type Axis, type Depth } from './galleryModel';
 import { Sites } from './Sites';
 import { PatchSuggestions, Plans } from './Plans';
 import Settings, { McpStatus, type SettingsTab } from './Settings';
@@ -44,7 +45,15 @@ import {
   norm,
   observation,
   Photo,
-  Session,
+  isSolar,
+  mountName,
+  subjectName,
+  totals,
+  uniqueObservations,
+  videoTime,
+  workStarts,
+  type VideoSession,
+  type Selection,
   load,
   workList,
   photos,
@@ -52,7 +61,6 @@ import {
   queue,
   label,
   time,
-  sum,
   statsOf,
   filename,
 } from './data';
@@ -96,6 +104,35 @@ function DatabaseWait() {
   );
 }
 
+function RecordingDetails({ video: v, selection: s }: { video: VideoSession; selection?: Selection }) {
+  const source = [v.format, v.frameSize?.join(' × '), v.filter].filter(Boolean);
+  const selection = [
+    s?.globalFrames && tr('全局选帧 {0}', s.globalFrames),
+    s?.regions && tr('{0} 个分区', s.regions),
+    s?.framesPerRegion && tr('每区 {0} 帧', s.framesPerRegion),
+    s?.unionFrames && tr('选片并集 {0} 帧', s.unionFrames),
+  ].filter(Boolean);
+  return <div className="recording-details">
+    <p className="mono">{v.recordingId}</p>
+    {v.start && <p>{v.start}{v.end && ' – ' + v.end}</p>}
+    {!!source.length && <p>{source.join(' · ')}</p>}
+    <p>{tr('录像时长')} {v.durationSeconds == null ? '—' : v.durationSeconds + ' s'}
+      {v.frameIntervalUs != null && ' · ' + tr('帧周期') + ' ' + v.frameIntervalUs + ' μs'}</p>
+    <p>{tr('单帧曝光')} {v.exposureSeconds == null ? tr('未记录') : v.exposureSeconds + ' s'}</p>
+    <p>{tr('素材帧数')} {v.totalFrames ?? '—'}{v.qualifiedFrames != null && ' · ' + tr('初筛 {0} 帧', v.qualifiedFrames)}</p>
+    {!!selection.length && <p>{selection.join(' · ')}</p>}
+  </div>;
+}
+
+function summary(stats: ReturnType<typeof totals>) {
+  return [
+    (stats.seconds || !stats.recordings) ? time(stats.seconds) : '',
+    stats.recordings ? tr('{0} 段录像', stats.recordings) : '',
+    stats.videoSeconds != null ? videoTime(stats.videoSeconds) : '',
+    stats.videoFrames != null ? tr('素材 {0} 帧', stats.videoFrames) : '',
+  ].filter(Boolean).join(' · ');
+}
+
 function App() {
   const locale = useLocale();
   const [tab, setTab] = useState<SettingsTab>('general');
@@ -112,6 +149,7 @@ function App() {
   const [siteFilter, setSiteFilter] = useState('');
   const [favs, setFavs] = useState(false);
   const [filter, setFilter] = useState('');
+  const [mode, setMode] = useState('');
   const [deviceFilter, setDeviceFilter] = useState('');
   const [editing, setEditing] = useState<Observation>();
   const [viewer, setViewer] = useState<Viewer>();
@@ -178,47 +216,51 @@ function App() {
     setFavs(false);
     setFilter('');
     setDeviceFilter('');
+    setMode('');
     setSiteFilter('');
     setStackId('');
     setFocus(nextFocus);
   }
   const works = db ? workList(db) : [];
-  const years = [...new Set(works.flatMap((w) => w.times.map((t) => t[0].slice(0, 4))))].sort().reverse();
+  const years = [...new Set(works.flatMap(workStarts).filter(Boolean).map(s => s.slice(0, 4)))].sort().reverse();
   const places = db ? sites(db) : [];
   const equipment = db ? devices(db) : [];
-  const observations = db ? works.flatMap((w) => w.times.map((_, slot) => observation(db, w, slot))) : [];
-  const rows = observations.filter(({ t, device, site }) =>
-    t[0].startsWith(year) && (!filter || t[4] === filter) &&
+  const observations = db ? works.flatMap(w => db.observationIds[w.id].map((_, slot) => observation(db, w, slot))) : [];
+  const rows = observations.filter(({ start, filter: band, device, site, capture }) =>
+    start.startsWith(year) && (!filter || band === filter) &&
+    (!mode || (capture?.mountMode ?? '?') === mode) &&
     (!siteFilter || (siteFilter === '?' ? !site : site?.id === siteFilter)) &&
     (!deviceFilter || (deviceFilter === '?' ? !device : device?.id === deviceFilter)));
-  const sessionText = ({ t, device, capture, site }: Observation) =>
-    [t.join(' '), device?.name, device?.manufacturer, site?.name, capture?.note].join(' ');
+  const sessionText = ({ t, video, start, device, capture, site }: Observation) =>
+    [t?.join(' '), start, video?.recordingId, video?.filter, video?.format, device?.name, device?.manufacturer,
+      site?.name, capture?.note, capture?.mountMode, mountName(capture?.mountMode)].join(' ');
   const keyword = norm(search);
   const matches = (v: string) => norm(v).includes(keyword);
   const groupText = (w: (typeof works)[number]) =>
-    [w.id, w.name, ...workTags(db!, w).flatMap(tag => db!.catalog[tag] ?? [tag])].join(' ');
+    [w.id, w.name, w.subjectType, subjectName(w), w.observedAt,
+      w.subjectType === 'moon' ? '月球' : w.subjectType === 'sun' ? '太阳' : '深空', ...workTags(db!, w).flatMap(tag => db!.catalog[tag] ?? [tag])].join(' ');
   const group = page === 'library' && works.find(w => w.id === stackId);
   const sets = db && page === 'library' && !group ? works.flatMap(work => {
     const sessions = rows.filter(r => r.w.id === work.id);
-    if (!sessions.length) return [];
+    if (!sessions.length && (db.observationIds[work.id].length || deviceFilter || mode || siteFilter || filter ||
+      !workStarts(work).some(s => s.startsWith(year)))) return [];
     const match = matches(groupText(work)) || sessions.some(r => matches(sessionText(r)));
     const visible = photos(db, work).filter(p => (!favs || p.mark.favorite) &&
-      (match || matches([p.id, p.im.label, p.im.group, p.mark.note].join(' '))));
+      (match || matches([p.id, p.im.label, p.im.group, p.im.color, p.im.orientation, p.im.imagingMethod, p.im.kind, p.mark.note].join(' '))));
     return visible.length ? [{ work, sessions, visible }] : [];
   }) : [];
   const gallery = organize(db!, sets, axis, depth);
-  const logs = rows
-    .filter((r) => matches(groupText(r.w) + ' ' + sessionText(r)))
-    .sort((a, b) => b.t[0].localeCompare(a.t[0]));
+  const logs = uniqueObservations(rows.filter(r => matches(groupText(r.w) + ' ' + sessionText(r))))
+    .sort((a, b) => b.start.localeCompare(a.start));
   const logIds = db && page === 'log'
-    ? logs.map(({ w, t }) => {
+    ? logs.map(({ w, target }) => {
         const versions = photos(db, w);
-        return (versions.find(p => p.im.targets.length === 1 && targetKey(db, p.im.targets[0]) === targetKey(db, t[6])) ?? versions[0]).id;
+        return (versions.find(p => p.im.targets.length === 1 && targetKey(db, p.im.targets[0]) === targetKey(db, target)) ?? versions[0]).id;
       })
     : [];
   const selected = db && viewer && works.flatMap((w) => photos(db, w)).find((p) => p.id === viewer.id);
   const draft = selected ? drafts.get(selected.id) ?? selected.mark.note : '';
-  const entries: Session[] = logs.map((r) => r.t);
+
   async function mark(p: Photo, update: Partial<Photo['mark']>) {
     await persist('marks/' + p.id, { ...p.mark, ...update });
     await refresh();
@@ -284,7 +326,7 @@ function App() {
             <div className="sidebar-top">
               {nav('library', tr('作品库'), Images, db.stats.images)}
               {nav('sky', tr('星图'), Orbit)}
-              {nav('log', tr('观测日志'), CalendarDays, db.stats.sessions)}
+              {nav('log', tr('观测日志'), CalendarDays, db.stats.sessions + (db.stats.recordings ?? 0))}
               {nav('plan', tr('拍摄计划'), CalendarClock, queue(db).filter(q => !q.completed).length)}
               {nav('devices', tr('拍摄设备'), Telescope, equipment.length)}
               {nav('sites', tr('拍摄地点'), MapPin, places.length)}
@@ -294,7 +336,7 @@ function App() {
                   'library',
                   y,
                   Folder,
-                  works.filter((w) => w.times.some((t) => t[0].startsWith(y))).length,
+                  works.filter((w) => workStarts(w).some(s => s.startsWith(y))).length,
                   y,
                 ),
               )}
@@ -308,6 +350,7 @@ function App() {
                 <span>
                   {tr('{0} 帧', db.stats.frames)} · {time(db.stats.seconds)}
                 </span>
+                {!!db.stats.recordings && <span>{tr('{0} 段录像', db.stats.recordings)} · {videoTime(db.stats.videoSeconds)}</span>}
               </div>
             </div>
           </aside>
@@ -320,8 +363,8 @@ function App() {
                     <h1>{log ? tr('观测日志') : year || tr('作品库')}</h1>
                     <small>
                       {log
-                        ? tr('{0} 段观测', logs.length) + ' · ' + time(sum(entries))
-                        : tr('{0} 张图片', gallery.ids.length) + ' · ' + time(gallery.seconds) + ' · ' + tr('全库 {0} 张', db.stats.images)}
+                        ? tr('{0} 段观测', logs.length) + ' · ' + summary(totals(logs))
+                        : tr('{0} 张图片', gallery.ids.length) + ' · ' + summary(gallery) + ' · ' + tr('全库 {0} 张', db.stats.images)}
                     </small>
                   </div>
                   <button className="button primary" onClick={() => go('sky')}>
@@ -348,6 +391,12 @@ function App() {
                       {equipment.map((d) => <option key={d.id} value={d.id}>{d.name}{d.active ? '' : tr('（已停用）')}</option>)}
                       <option value="?">{tr('未指定设备')}</option>
                     </select>
+                    <select aria-label={tr('架台模式')} value={mode} onChange={e => setMode(e.target.value)}>
+                      <option value="">{tr('全部架台')}</option>
+                      <option value="altaz">{mountName('altaz')}</option>
+                      <option value="equatorial">{mountName('equatorial')}</option>
+                      <option value="?">{tr('未记录')}</option>
+                    </select>
                     {log && <select className="device-filter" aria-label={tr('拍摄地点')} value={siteFilter} onChange={e => setSiteFilter(e.target.value)}>
                       <option value="">{tr('全部地点')}</option>
                       {places.map(s => <option key={s.id} value={s.id}>{s.name}{s.active ? '' : tr('（已停用）')}</option>)}
@@ -355,7 +404,7 @@ function App() {
                     </select>}
                     <select aria-label={tr('滤镜')} value={filter} onChange={(e) => setFilter(e.target.value)}>
                       <option value="">{tr('全部滤镜')}</option>
-                      {[...new Set(works.flatMap((w) => w.times.map((t) => t[4])))].map((f) => (
+                      {[...new Set(observations.flatMap(o => o.filter ? [o.filter] : []))].map((f) => (
                         <option key={f}>{f}</option>
                       ))}
                     </select>
@@ -405,7 +454,7 @@ function App() {
                     <table>
                       <thead>
                         <tr>
-                          {[tr('日期 · 北京时间'), tr('拍摄时段'), tr('目标'), tr('拍摄设备'), tr('地点'), tr('环境温度'), tr('滤镜'), tr('入选 / 收到'), tr('有效曝光'), ''].map(
+                          {[tr('日期 · 北京时间'), tr('拍摄时段'), tr('目标'), tr('拍摄设备'), tr('地点'), tr('环境温度'), tr('滤镜'), tr('入选 / 收到'), tr('曝光或录像时长'), ''].map(
                             (h) => (
                               <th key={h}>{h}</th>
                             ),
@@ -413,27 +462,26 @@ function App() {
                         </tr>
                       </thead>
                       <tbody>
-                        {logs.map(({ id, t, device, capture, site }, i) => (
+                        {logs.map(({ id, start, end, target, t, video, filter, device, capture, site }, i) => (
                           <tr
                             key={id}
                             onClick={() => setViewer(viewerFor(logIds[i], logIds))}
                           >
-                            <td>{t[0].slice(0, 10)}</td>
-                            <td>
-                              {t[0].slice(11)} – {t[1].slice(11)}
-                              {t[0].slice(0, 10) !== t[1].slice(0, 10) ? ' +1' : ''}
+                            <td>{start.slice(0, 10) || '—'}</td>
+                            <td title={video?.start}>
+                              {start.slice(11, 19) || '—'}{end && ' – ' + end.slice(11, 19)}
+                              {end && start.slice(0, 10) !== end.slice(0, 10) ? ' +1' : ''}
                             </td>
-                            <td>{label(displayTag(db, t[6]))}</td>
-                            <td><span className="device-name" title={device?.name}>{device?.name || '—'}</span></td>
+                            <td>{label(displayTag(db, target))}</td>
+                            <td><span className="device-name" title={device?.name}>{device?.name || '—'}</span>
+                              <small className="log-mode">{mountName(capture?.mountMode)}</small></td>
                             <td><span className="device-name" title={site?.name}>{site?.name || '—'}</span></td>
                             <td>{capture?.ambientC != null ? capture.ambientC + ' °C' : '—'}</td>
-                            <td>{t[4]}</td>
+                            <td>{filter || '—'}</td>
+                            <td>{t ? t[2] + ' / ' + t[3] : video.totalFrames == null ? '—' : tr('素材 {0} 帧', video.totalFrames)}</td>
+                            <td>{t ? time(t[5]) : tr('录像 {0}', videoTime(video.durationSeconds))}</td>
                             <td>
-                              {t[2]} / {t[3]}
-                            </td>
-                            <td>{time(t[5])}</td>
-                            <td>
-                              <button className="icon-button" title={tr('编辑拍摄参数')} aria-label={tr('编辑拍摄参数 ') + t[0]}
+                              <button className="icon-button" title={tr('编辑拍摄参数')} aria-label={tr('编辑拍摄参数 ') + start}
                                 onClick={(e) => { e.stopPropagation(); setEditing(logs[i]); }}><Pencil /></button>
                             </td>
                           </tr>
@@ -488,39 +536,45 @@ function App() {
                 <p>{targetLabel(selected.im.targets)}</p>
                 <p className="mono">{filename(selected)}</p>
                 <h1>{statsOf(selected)}</h1>
-                <p>
-                  {tr('{0} 帧', selected.im.frames ?? selected.work.times.reduce((n, r) => n + r[2], 0))} ×{' '}
-                  {selected.im.seconds} s · {selected.width} × {selected.height}
-                </p>
                 <p>{selected.im.kind}</p>
-                {selected.im.range && (
-                  <p>{tr('网格范围')} {selected.im.range.map((n) => time(n * selected.im.seconds)).join(' – ')}</p>
-                )}
-                <h2>{tr('坐标解算')}</h2>
-                <p>
-                  {selected.im.solution} {selected.im.rms != null ? ' · RMS ' + selected.im.rms + ' px' : ''}
-                </p>
-                <p>{tr('切平面中心')} {selected.im.sky.map((n) => n.toFixed(5) + '°').join(' / ')}</p>
-                <h2>{tr('全组拍摄记录 · 北京时间')}</h2>
+                {isSolar(selected.work) ? <>
+                  <p>{selected.width} × {selected.height}</p>
+                  <p>{[selected.im.orientation, selected.im.imagingMethod, selected.im.color].filter(Boolean).join(' · ')}</p>
+                  {selected.work.observedAt && <p>{selected.work.observedAt}</p>}
+                </> : <>
+                  <p>
+                    {tr('{0} 帧', selected.im.frames ?? selected.work.times.reduce((n, r) => n + r[2], 0))} ×{' '}
+                    {selected.im.seconds} s · {selected.width} × {selected.height}
+                  </p>
+                  {selected.im.range && (
+                    <p>{tr('网格范围')} {selected.im.range.map((n) => time(n * selected.im.seconds!)).join(' – ')}</p>
+                  )}
+                  <h2>{tr('坐标解算')}</h2>
+                  <p>{selected.im.solution} {selected.im.rms != null ? ' · RMS ' + selected.im.rms + ' px' : ''}</p>
+                  <p>{tr('切平面中心')} {selected.im.sky?.map((n) => n.toFixed(5) + '°').join(' / ')}</p>
+                </>}
+                {!!db.observationIds[selected.work.id].length && <h2>{tr('全组拍摄记录 · 北京时间')}</h2>}
                 {observations.filter((r) => r.w.id === selected.work.id).map((row) => {
-                  const { t, capture, device, site } = row;
-                  return (
-                    <button className="capture-row" key={row.id} onClick={() => setEditing(row)} title={tr('查看设备说明和编辑拍摄参数')}>
+                  const { t, video, start, target, capture, device, site } = row;
+                  return <div key={row.id}>
+                    {video && <RecordingDetails video={video} selection={selected.im.selections?.find(s => s.recordingId === video.recordingId)} />}
+                    <button className="capture-row" onClick={() => setEditing(row)} title={tr('查看设备说明和编辑拍摄参数')}>
                       <span className="session">
-                        <span>{t[0].replace('T', ' ').slice(0, 16)} · {t[4]} · {label(displayTag(db, t[6]))}</span>
-                        <strong>{time(t[5])}</strong>
+                        <span>{[start.replace('T', ' ').slice(0, 16), row.filter, label(displayTag(db, target))].filter(Boolean).join(' · ')}</span>
+                        <strong>{t ? time(t[5]) : videoTime(video.durationSeconds)}</strong>
                       </span>
                       <small><span className="device-name">{device?.name || tr('未指定设备')}</span>
+                        <span>{mountName(capture?.mountMode)}</span>
                         {site && <span className="device-name">{site.name}</span>}
                         {capture?.ambientC != null && <span>{capture.ambientC} °C</span>}<Pencil /></small>
                     </button>
-                  );
+                  </div>;
                 })}
                 <PatchSuggestions db={db!} work={selected.work} edit={editPlan} open={() => go('plan')} />
                 <div className="bar actions">
-                  <button className="button primary" onClick={() => go('sky', '', { target: selected.id })}>
+                  {!isSolar(selected.work) && <button className="button primary" onClick={() => go('sky', '', { target: selected.id })}>
                     <MapPin /> {tr('星图定位')}
-                  </button>
+                  </button>}
                   <button
                     className="button secondary"
                     onClick={() => mark(selected, { favorite: !selected.mark.favorite }).catch(report)}

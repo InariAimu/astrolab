@@ -68,7 +68,7 @@ pub fn db(root: &Path, read_only: bool) -> Result<Connection> {
     let c = Connection::open_with_flags(path, flags)?;
     configure_wait(&c)?;
     let version = c.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))?;
-    if matches!(version, 1 | 2) && !read_only {
+    if matches!(version, 1..=3) && !read_only {
         let tx =
             rusqlite::Transaction::new_unchecked(&c, rusqlite::TransactionBehavior::Immediate)?;
         if tx.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))? == version {
@@ -87,7 +87,7 @@ pub fn db(root: &Path, read_only: bool) -> Result<Connection> {
         tx.commit()?;
     } else {
         ensure!(
-            version == 3 || (matches!(version, 1 | 2) && read_only),
+            version == 4 || (matches!(version, 1..=3) && read_only),
             "不支持的数据库版本 {version}"
         )
     }
@@ -153,7 +153,7 @@ pub fn bump_revision(c: &Connection, key: &str) -> Result<()> {
 }
 
 pub fn stats(c: &Connection) -> Result<Value> {
-    Ok(c.query_row("WITH covered AS (
+    let mut result = c.query_row("WITH covered AS (
        SELECT id FROM works WHERE json_type(body,'$.depth')='text'
        UNION ALL
        SELECT w.id FROM works w, json_each(w.body,'$.variants') v WHERE json_type(v.value,'$.depth')='text'
@@ -164,7 +164,27 @@ pub fn stats(c: &Connection) -> Result<Value> {
     FROM observations", [],|r|Ok(json!({
         "works":r.get::<_,u32>(0)?,"images":r.get::<_,u32>(1)?,"sessions":r.get::<_,u32>(2)?,
         "frames":r.get::<_,i64>(3)?,"seconds":r.get::<_,i64>(4)?,"patches":r.get::<_,u32>(5)?,"gridWorks":r.get::<_,u32>(6)?,"gridImages":r.get::<_,u32>(7)?
-    })))?)
+    })))?;
+    // Read-only verify/stats must still work before a v3 library is upgraded.
+    if c.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))? >= 4 {
+        let (recordings, seconds, frames) = c.query_row(
+            "SELECT count(*),sum(duration_s),sum(total_frames) FROM video_sessions",
+            [],
+            |r| {
+                Ok((
+                    r.get::<_, u32>(0)?,
+                    r.get::<_, Option<f64>>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                ))
+            },
+        )?;
+        if recordings > 0 {
+            result["recordings"] = json!(recordings);
+            result["videoSeconds"] = json!(seconds);
+            result["videoFrames"] = json!(frames);
+        }
+    }
+    Ok(result)
 }
 // Read the latest list inside the write transaction, so a second click or a
 // just-finished sync cannot overwrite unrelated changes with an old UI snapshot.

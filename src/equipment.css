@@ -50,6 +50,9 @@
   text-overflow: ellipsis;
 }
 td .device-name { max-width: 126px; }
+.log-mode { display: block; margin-top: 2px; color: var(--text-3); }
+.recording-details { margin-top: 12px; padding: 6px 10px; background: var(--subtle); border-radius: 6px; overflow-wrap: anywhere; }
+.metadata .recording-details p { font-size: 12px; line-height: 1.5; }
 td, th { white-space: nowrap; }
 td { padding-block: 8px; }
 td:last-child { width: 42px; }

@@ -20,8 +20,55 @@ fn work() -> Value {
 }
 
 #[test]
+fn recording_references_and_subject_boundaries() {
+    let mut legacy = work();
+    legacy.as_object_mut().unwrap().remove("sky");
+    assert!(validate_entity("works/T", &Some(legacy)).is_err());
+    let sun = json!({"id":"s","name":"Sun","kind":"disk","order":1,"subjectType":"sun",
+        "size":[30,40],"bytes":12,"path":format!("assets/{}.png","c".repeat(64)),
+        "variants":[],"times":[],"videoSessions":[{"recordingId":"day","exposureSeconds":0.001,
+            "start":"2026-12-21T12:00:00Z","totalFrames":1200,"qualifiedFrames":700}],
+        "selections":[{"recordingId":"day","globalFrames":654}]});
+    let mut other = sun.clone();
+    other["id"] = json!("s2");
+    other["selections"][0] = json!({"recordingId":"day","regions":177,"framesPerRegion":196});
+    let mut graph = Entities::from([("works/s".into(), sun.clone()), ("works/s2".into(), other)]);
+    validate_graph(&graph).unwrap();
+    graph.get_mut("works/s2").unwrap()["videoSessions"][0]["totalFrames"] = json!(1250);
+    assert!(validate_graph(&graph).is_err());
+    let mut still = sun.clone();
+    still.as_object_mut().unwrap().remove("videoSessions");
+    still.as_object_mut().unwrap().remove("selections");
+    validate_entity("works/s", &Some(still)).unwrap();
+    for (path, bad) in [
+        ("/subjectType", json!("planet")),
+        ("/times", work()["times"].clone()),
+        ("/videoSessions/0/start", json!("2026-12-21T12:00:00")),
+        ("/videoSessions/0/totalFrames", json!(600)),
+        ("/videoSessions/0/exposureSeconds", json!(-1)),
+        (
+            "/videoSessions/0",
+            json!({"recordingId":"day","source":"private.avi"}),
+        ),
+        ("/selections/0/recordingId", json!("missing")),
+        ("/selections/0/globalFrames", json!(701)),
+        (
+            "/selections/0",
+            json!({"recordingId":"day","regions":5,"framesPerRegion":10,"unionFrames":90}),
+        ),
+    ] {
+        let mut invalid = sun.clone();
+        *invalid.pointer_mut(path).unwrap() = bad;
+        assert!(
+            validate_entity("works/s", &Some(invalid)).is_err(),
+            "{path}"
+        );
+    }
+}
+
+#[test]
 fn paths_limits_and_diagnostics() {
-    assert_eq!(PROTOCOL, 4);
+    assert_eq!(PROTOCOL, 5);
     for ext in ["png", "webp"] {
         assert!(blob_name(&format!("assets/{}.{ext}", "b".repeat(64))).is_ok());
     }

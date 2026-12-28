@@ -85,6 +85,150 @@ fn call(root: &Path, name: &str, args: Value) -> Result<Value> {
     Ok(serde_json::from_slice::<Value>(&out.stdout)?["result"].take())
 }
 
+fn solar_example() -> Value {
+    serde_json::from_str(include_str!("../../docs/examples/mount-solar.json")).unwrap()
+}
+
+#[test]
+fn dual_mount_and_solar_manifest_roundtrip() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("a");
+    let mut old = fixture(dir.path())?["works"][0].take();
+    old["id"] = json!("IC434");
+    old["times"][0][6] = json!("IC434");
+    let legacy = json!({"works":[old],"captures":[{"workId":"IC434","target":"IC434","start":"2026-01-01T20:00:00","note":"手写 EQ"}]});
+    cli(&root, &legacy, "--apply", true)?;
+    let c = db(&root, false)?;
+    let original = entities(&c)?;
+    c.execute_batch("DROP VIEW video_selections; DROP VIEW video_sessions; DROP VIEW video_works; PRAGMA user_version=3;")?;
+    drop(c);
+    let m = solar_example();
+    for name in [
+        "ic410.png",
+        "ic434.png",
+        "sun.png",
+        "regions.webp",
+        "moon.png",
+        "mineral.webp",
+    ] {
+        let size = if matches!(name, "moon.png" | "mineral.webp") {
+            960
+        } else {
+            32
+        };
+        DynamicImage::new_rgba8(size, size).save(dir.path().join(name))?;
+    }
+    cli(&root, &m, "--dry-run", true)?;
+    assert_eq!(stats(&db(&root, true)?)?["seconds"], 120);
+    assert_eq!(cli(&root, &m, "--apply", true)?["applied"], true);
+    let mut c = db(&root, false)?;
+    let all = entities(&c)?;
+    for (k, v) in original {
+        assert_eq!(all[&k], v);
+    }
+    let stats = stats(&c)?;
+    assert_eq!(stats["frames"], 12 + 574);
+    assert_eq!(stats["seconds"], 120 + 6500);
+    assert_eq!(stats["recordings"], 2);
+    assert_eq!(stats["videoFrames"], 3531);
+    assert_eq!(stats["videoSeconds"], 931.0);
+    let query = |sql: &str| c.query_row(sql, [], |r| r.get::<_, i64>(0));
+    assert_eq!(query("SELECT count(*) FROM images WHERE subject_type IN ('moon','sun') AND ra_deg IS NULL AND matrix_json IS NULL AND frame_count IS NULL")?,4);
+    assert_eq!(query("SELECT count(*) FROM capture_details WHERE mount_mode='equatorial' AND mount_name='赤道仪'")?,2);
+    assert_eq!(query("SELECT count(*) FROM capture_details WHERE mount_mode='altaz' AND device_id='seestar-s50'")?,1);
+    assert_eq!(query("SELECT count(*) FROM video_sessions WHERE frame_interval_us=94000 AND frame_exposure_s IS NULL AND duration_s=331 AND qualified_frames=1767")?,1);
+    assert_eq!(
+        query("SELECT union_frames FROM video_selections WHERE regions=152")?,
+        1090
+    );
+    let retry = cli(&root, &m, "--dry-run", true)?;
+    for field in ["added", "updated", "assets"] {
+        assert_eq!(retry[field], json!([]));
+    }
+    let checked = Command::new(env!("CARGO_BIN_EXE_astro"))
+        .env("ASTROLAB_DATA_DIR", &root)
+        .arg("verify")
+        .output()?;
+    assert!(checked.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&checked.stdout)?["checked"],
+        8
+    );
+    for (path, bad) in [
+        ("/devices/0/supportedMountModes", json!(["altaz", "altaz"])),
+        ("/captures/2/mountMode", json!("eq")),
+        ("/works/2/videoSessions/0/durationSeconds", json!(332)),
+        ("/works/2/main/file", json!("sun.png")),
+    ] {
+        let mut changed = m.clone();
+        *changed.pointer_mut(path).unwrap() = bad;
+        cli(&root, &changed, "--apply", false)?;
+    }
+    assert_eq!(entities(&c)?, all);
+    let obs = call(
+        &root,
+        "list_observations",
+        json!({"mountMode":"altaz","target":"月球"}),
+    )?;
+    let row = &obs["structuredContent"]["items"][0];
+    assert_eq!(row["start"], "2026-12-28T22:27:46.649101+08:00");
+    assert!(row["frameSeconds"].is_null());
+    assert_eq!(
+        call(&root, "list_observations", json!({"mountMode":"unknown"}))?["structuredContent"]
+            ["total"],
+        2
+    );
+    assert_eq!(
+        call(&root, "search_works", json!({"query":"赤道仪"}))?["structuredContent"]["total"],
+        2
+    );
+    assert_eq!(
+        mcp(&root, "get_work", "Moon_mineral")?["structuredContent"]["work"]["size"],
+        json!([960, 960])
+    );
+    let mut second = m["works"][3].clone();
+    second["id"] = json!("Sun_second");
+    second["main"] = json!({"file":"regions.webp","kind":"裁切"});
+    second.as_object_mut().unwrap().remove("variants");
+    let extra = json!({"works":[second]});
+    cli(&root, &extra, "--apply", true)?;
+    let shared = capture::observation_ids(&entities(&c)?);
+    assert_eq!(shared["Sun_20261221"], shared["Sun_second"]);
+    let shared_stats = astrolab::stats(&c)?;
+    assert_eq!(shared_stats["recordings"], 2);
+    assert_eq!(shared_stats["videoSeconds"], 931.0);
+    let sun = call(&root, "list_observations", json!({"subjectType":"sun"}))?;
+    assert_eq!(sun["structuredContent"]["total"], 1);
+    assert_eq!(
+        sun["structuredContent"]["items"][0]["workIds"],
+        json!(["Sun_20261221", "Sun_second"])
+    );
+    let old_id = &capture::observation_ids(&all)["IC434"][0];
+    let old_key = format!("captures/{old_id}");
+    update(
+        &mut c,
+        &old_key,
+        json!({"changes":{"mountMode":"equatorial"}}),
+    )?;
+    assert_eq!(entities(&c)?[&old_key]["note"], "手写 EQ");
+    let export = Command::new(env!("CARGO_BIN_EXE_astro"))
+        .env("ASTROLAB_DATA_DIR", &root)
+        .arg("export")
+        .output()?;
+    assert!(export.status.success());
+    let restored = root.join("restored");
+    cli(
+        &restored,
+        &serde_json::from_slice(&export.stdout)?,
+        "--apply",
+        true,
+    )?;
+    let copy = db(&restored, true)?;
+    assert_eq!(entities(&copy)?, entities(&c)?);
+    assert_eq!(verify(&restored, &copy)?["stats"], shared_stats);
+    Ok(())
+}
+
 #[test]
 fn cli_append_retry_privacy_and_rollback() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -255,11 +399,26 @@ async fn mixed_formats_and_sixteen_grids_over_loopback() -> Result<()> {
             v
         })
         .collect::<Vec<_>>());
+    let mut example = solar_example();
+    for index in [2, 3] {
+        let mut work = example["works"][index].take();
+        work["main"]["file"] = json!("main.png");
+        work["variants"][0]["file"] = json!("crop.webp");
+        m["works"].as_array_mut().unwrap().push(work);
+        m["captures"]
+            .as_array_mut()
+            .unwrap()
+            .push(example["captures"][index].take());
+    }
+    m["devices"]
+        .as_array_mut()
+        .unwrap()
+        .push(example["devices"][0].take());
     cli(&a, &m, "--apply", true)?;
     let ca = db(&a, true)?;
     let all = entities(&ca)?;
     assert!(all["works/T"].to_string().len() < 100_000);
-    assert_eq!(verify(&a, &ca)?["checked"], 16);
+    assert_eq!(verify(&a, &ca)?["checked"], 20);
     let auth = dir.path().join("tokens.json");
     let ta = hash(b"test-1");
     let tb = hash(b"test-2");
@@ -287,7 +446,7 @@ async fn mixed_formats_and_sixteen_grids_over_loopback() -> Result<()> {
     let http = reqwest::Client::builder().no_proxy().build()?;
     let mut invalid = all["works/T"].clone();
     invalid["variants"][0]["bytes"] = json!(1);
-    for (protocol, code) in [(3, 409), (4, 400)] {
+    for (protocol, code) in [(4, 409), (sync::PROTOCOL, 400)] {
         let response = http
             .post(format!("{url}/v1/push"))
             .bearer_auth(hash(b"test-1"))
@@ -298,7 +457,7 @@ async fn mixed_formats_and_sixteen_grids_over_loopback() -> Result<()> {
             .send()
             .await?;
         assert_eq!(response.status().as_u16(), code);
-        if protocol == 4 {
+        if protocol == sync::PROTOCOL {
             assert!(response.text().await?.contains("crop1 bytes=1"));
         }
     }
@@ -324,6 +483,11 @@ async fn mixed_formats_and_sixteen_grids_over_loopback() -> Result<()> {
         "v1"
     );
     assert_eq!(stats(&cb)?["seconds"], 120);
+    assert_eq!(stats(&cb)?["recordings"], 2);
+    assert_eq!(stats(&cb)?["videoSeconds"], 931.0);
+    let public_manifest = import::export_manifest(&cb)?;
+    assert_eq!(public_manifest["sites"], json!([]));
+    assert!(!public_manifest.to_string().contains("siteId"));
     assert_eq!(
         call(&b, "search_works", json!({"query":"NGC 1976"}))?["structuredContent"]["total"],
         1
@@ -461,7 +625,7 @@ fn migrate_v2_and_import_sites_only() -> Result<()> {
     assert_eq!(version(&db(&root, true)?)?, 2);
     cli(&root, &manifest, "--apply", true)?;
     let mut c = db(&root, false)?;
-    assert_eq!(version(&c)?, 3);
+    assert_eq!(version(&c)?, 4);
     assert_eq!(local(&c, "mcp")?, false);
     assert_eq!(entities(&c)?["devices/one"]["name"], "Scope");
     assert_eq!(entities(&c)?["sites/porch"]["minAltitude"], 30);

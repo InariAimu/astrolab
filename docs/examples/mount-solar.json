@@ -1,0 +1,45 @@
+{
+  "devices": [
+    {"id":"seestar-s50","name":"Seestar S50","supportedMountModes":["altaz","equatorial"]}
+  ],
+  "works": [
+    {
+      "id":"IC410","name":"IC 410","order":1,"seconds":10,
+      "main":{"file":"ic410.png","kind":"全景","sky":[80,33],"matrix":[[0.002,0],[0,0.002],[-0.48,-0.24]],"solution":"synthetic"},
+      "times":[["2026-12-28T18:00:00","2026-12-28T19:30:00",498,507,"LP",4980,"IC410"]]
+    },
+    {
+      "id":"IC434_EQ_20261228","name":"IC 434","order":2,"subjectType":"deepSky","seconds":20,
+      "main":{"file":"ic434.png","kind":"全景","sky":[85,-2],"matrix":[[0.002,0],[0,0.002],[-0.48,-0.24]],"solution":"synthetic"},
+      "times":[["2026-12-28T20:00:00","2026-12-28T20:30:00",76,76,"LP",1520,"IC434"]]
+    },
+    {
+      "id":"Moon_20261228","name":"月球细节","order":3,"subjectType":"moon",
+      "videoSessions":[
+        {"recordingId":"lunar-1228","start":"2026-12-28T22:27:46.649101+08:00","durationSeconds":331,
+         "frameIntervalUs":94000,"totalFrames":3531,"qualifiedFrames":1767,"frameSize":[1080,1920],"format":"GRBG RAW8"}
+      ],
+      "main":{"file":"moon.png","kind":"细节","orientation":"月北朝上","color":"灰度",
+              "selections":[{"recordingId":"lunar-1228","regions":152,"framesPerRegion":224,"unionFrames":1090}]},
+      "variants":[
+        {"file":"mineral.webp","src":"Moon_mineral","label":"矿物色","orientation":"月北朝上","color":"矿物色"}
+      ]
+    },
+    {
+      "id":"Sun_20261221","name":"白光日面","order":4,"subjectType":"sun",
+      "videoSessions":[{"recordingId":"solar-1221","start":"2026-12-21","durationSeconds":600}],
+      "main":{"file":"sun.png","kind":"全局叠加","orientation":"太阳北朝上，东在左","imagingMethod":"白光",
+              "selections":[{"recordingId":"solar-1221","globalFrames":654}]},
+      "variants":[
+        {"file":"regions.webp","src":"Sun_regions","label":"分区叠加","orientation":"太阳北朝上，东在左","imagingMethod":"白光",
+         "selections":[{"recordingId":"solar-1221","regions":177,"framesPerRegion":196}]}
+      ]
+    }
+  ],
+  "captures": [
+    {"workId":"IC410","start":"2026-12-28T18:00:00","target":"IC410","deviceId":"seestar-s50","mountMode":"equatorial"},
+    {"workId":"IC434_EQ_20261228","start":"2026-12-28T20:00:00","target":"IC434","deviceId":"seestar-s50","mountMode":"equatorial"},
+    {"recordingId":"lunar-1228","deviceId":"seestar-s50","mountMode":"altaz"},
+    {"recordingId":"solar-1221","deviceId":"seestar-s50"}
+  ]
+}

@@ -1,8 +1,31 @@
-import { duration, tr } from './i18n';
-import { desktopCatalog, norm, commonName } from './i18n/targets';
+import { duration, tr } from './i18n.ts';
+import { desktopCatalog, norm, commonName } from './i18n/targets.ts';
 export { norm };
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 export type Session = [string, string, number, number, string, number, string, string];
+export const mountModes = { altaz: '经纬仪', equatorial: '赤道仪' };
+export type MountMode = keyof typeof mountModes;
+export const mountName = (mode?: MountMode) => mode ? tr(mountModes[mode]) : tr('未记录');
+export type VideoSession = {
+  recordingId: string;
+  start?: string;
+  end?: string;
+  durationSeconds?: number;
+  frameIntervalUs?: number;
+  totalFrames?: number;
+  qualifiedFrames?: number;
+  exposureSeconds?: number;
+  filter?: string;
+  format?: string;
+  frameSize?: [number, number];
+};
+export type Selection = {
+  recordingId: string;
+  globalFrames?: number;
+  regions?: number;
+  framesPerRegion?: number;
+  unionFrames?: number;
+};
 export const roles = { featured: '精选', stack: '原叠', variant: '衍生', archive: '过程稿' };
 export type Role = keyof typeof roles;
 export type ImageInfo = {
@@ -16,8 +39,12 @@ export type ImageInfo = {
   kind?: string;
   path: string;
   bytes: number;
-  sky: [number, number];
-  solution: string;
+  sky?: [number, number];
+  solution?: string;
+  orientation?: string;
+  imagingMethod?: string;
+  color?: string;
+  selections?: Selection[];
   n?: number;
   rms?: number;
   range?: [number, number];
@@ -26,7 +53,9 @@ export type ImageInfo = {
 };
 export type Work = ImageInfo & {
   kind: string;
-  seconds: number;
+  subjectType?: 'deepSky' | 'moon' | 'sun';
+  videoSessions?: VideoSession[];
+  observedAt?: string;
   id: string;
   name: string;
   order: number;
@@ -48,11 +77,12 @@ export type Photo = {
   width: number;
   height: number;
   work: Work;
-  im: ImageInfo & { seconds: number; role: Role; targets: string[] };
+  im: ImageInfo & { role: Role; targets: string[] };
   url: string;
   mark: Mark;
 };
 export type Device = {
+  supportedMountModes?: MountMode[];
   id: string;
   name: string;
   active: boolean;
@@ -73,9 +103,11 @@ export type Site = {
 export type Capture = {
   siteId?: string;
   id: string;
-  workId: string;
-  start: string;
-  target: string;
+  workId?: string;
+  start?: string;
+  target?: string;
+  recordingId?: string;
+  mountMode?: MountMode;
   deviceId?: string;
   ambientC?: number;
   sensorC?: number;
@@ -93,7 +125,8 @@ export type Library = {
   observationIds: Record<string, string[]>;
   root: string;
   config: string;
-  stats: { frames: number; images: number; sessions: number; seconds: number; works: number; gridWorks: number; gridImages: number };
+  stats: { recordings?: number; videoSeconds?: number | null; videoFrames?: number | null;
+    frames: number; images: number; sessions: number; seconds: number; works: number; gridWorks: number; gridImages: number };
   prefs: Record<string, unknown>;
   entities: Record<string, unknown>;
   sync: {
@@ -112,15 +145,48 @@ export function devices(db: Library) {
   return Object.entries(db.entities).filter(([key]) => key.startsWith('devices/'))
     .map(([,v]) => v as Device).sort((a,b) => Number(b.active) - Number(a.active) || a.name.localeCompare(b.name));
 }
+export const isSolar = (w: Work) => w.subjectType === 'moon' || w.subjectType === 'sun';
+export const subjectName = (w: Work) =>
+  w.subjectType === 'moon' ? tr('月球') : w.subjectType === 'sun' ? tr('太阳') : tr('深空');
+
+// Keep the original timestamp on the record. Group by Beijing wall time and
+// preserve fractional seconds when converting UTC or another numeric offset.
+export function beijing(iso?: string) {
+  if (!iso || iso.length === 10) return iso ?? '';
+  const date = new Date(Date.parse(iso) + 8 * 3600000);
+  if (!Number.isFinite(date.getTime())) return iso;
+  return date.toISOString().slice(0, 19) + (iso.match(/\.\d+/)?.[0] ?? '');
+}
+export function workStarts(w: Work): string[] {
+  if (!isSolar(w)) return w.times.map(t => t[0]);
+  return w.videoSessions?.length ? w.videoSessions.map(v => beijing(v.start)) : [beijing(w.observedAt)];
+}
 export function observation(db: Library, w: Work, slot: number) {
-  const t = w.times[slot];
   const id = db.observationIds[w.id][slot];
   const capture = db.entities['captures/' + id] as Capture | undefined;
   const device = capture?.deviceId ? db.entities['devices/' + capture.deviceId] as Device : undefined;
   const site = capture?.siteId ? db.entities['sites/' + capture.siteId] as Site : undefined;
-  return { id, w, t, capture, device, site };
+  const common = { id, w, capture, device, site };
+  const video = w.videoSessions?.[slot];
+  if (video) return { ...common, video, t: undefined, start: beijing(video.start), end: beijing(video.end),
+    target: subjectName(w), filter: video.filter };
+  const t = w.times[slot];
+  return { ...common, t, video: undefined, start: t[0], end: t[1], target: t[6], filter: t[4] };
 }
 export type Observation = ReturnType<typeof observation>;
+export const uniqueObservations = (rows: Observation[]) => [...new Map(rows.map(o => [o.id, o])).values()];
+export function totals(rows: Observation[]) {
+  const deep = rows.flatMap(r => r.t ? [r.t] : []);
+  const videos = rows.flatMap(r => r.video ? [r.video] : []);
+  return {
+    seconds: sum(deep), frames: deep.reduce((n,t) => n + t[2], 0),
+    recordings: videos.length,
+    videoFrames: videos.reduce<number | null>((n,v) => v.totalFrames == null ? n : (n ?? 0) + v.totalFrames, null),
+    videoSeconds: videos.reduce<number | null>((n,v) => v.durationSeconds == null ? n : (n ?? 0) + v.durationSeconds, null),
+  };
+}
+export const videoTime = (seconds?: number | null) =>
+  seconds == null ? tr('未记录') : Number.isInteger(seconds) ? time(seconds) : seconds + ' s';
 export async function load() {
   const db = await invoke<Library>('library');
   db.catalog = desktopCatalog(db.catalog);
@@ -138,20 +204,29 @@ export const url = (db: Library, im: ImageInfo) => convertFileSrc(db.root + '/' 
 export const time = duration;
 export const sum = (rows: Session[]) => rows.reduce((a, r) => a + r[5], 0);
 export const label = (id: string) => id.replace(/^(M|NGC|IC)(\d)/, '$1 $2');
-export const yearOf = (w: Work) => [...new Set(w.times.map((t) => t[0].slice(0, 4)))].join(' · ');
+export const yearOf = (w: Work) => [...new Set(workStarts(w).filter(Boolean).map(s => s.slice(0, 4)))].join(' · ');
 export const imageFormat = (im: ImageInfo) => im.path.endsWith('.webp') ? 'WebP' : 'PNG';
 export const filename = (p: Photo) => p.id + '.' + imageFormat(p.im).toLowerCase();
-export const statsOf = (p: Photo) => time(p.im.frames ? p.im.frames * p.im.seconds : sum(p.work.times));
+export function statsOf(p: Photo) {
+  if (isSolar(p.work)) {
+    const sessions = p.work.videoSessions ?? [];
+    if (!sessions.length) return subjectName(p.work);
+    const duration = sessions.reduce((n,v) => n + (v.durationSeconds ?? 0), 0);
+    return sessions.every(v => v.durationSeconds != null) ? tr('录像 {0}', videoTime(duration)) : tr('{0} 段录像', sessions.length);
+  }
+  return time(p.im.frames && p.im.seconds ? p.im.frames * p.im.seconds : sum(p.work.times));
+}
 export const workList = (db: Library) =>
   Object.entries(db.entities)
     .filter(([k]) => k.startsWith('works/'))
     .map(([, v]) => v as Work)
     .sort((a, b) => a.order - b.order);
 export const targetKey = (db: Library, tag: string) => db.catalog[norm(tag)]?.[0] ?? norm(tag);
-export const targets = (w: Work) => w.targets ?? [...new Set(w.times.map(t => t[6] || w.id))];
+export const targets = (w: Work) => w.targets ?? (isSolar(w) ? [subjectName(w)] : [...new Set(w.times.map(t => t[6] || w.id))]);
 // Use the original sky key for new entries. Legacy variants can have different
 // keys for the same work-level patch, so link suggestions by work and patch ID.
 export function suggestions(db: Library, work: Work) {
+  if (isSolar(work)) return [];
   const target = targetKey(db, work.mainTargets?.[0] ?? targets(work)[0] ?? work.id);
   const planned = new Map(queue(db).filter(q => q.id === work.id && q.patch).map(q => [q.patch, q]));
   return (work.patches ?? []).map(p => {
@@ -191,7 +266,7 @@ export const photos = (db: Library, w: Work): Photo[] =>
     };
   });
 export function astroView(db: Library) {
-  return workList(db).map((w) => ({
+  return workList(db).filter(w => !isSolar(w) && w.sky).map((w) => ({
     ...w,
     targets: targets(w),
     tags: workTags(db, w),

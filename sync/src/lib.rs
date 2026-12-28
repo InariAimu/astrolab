@@ -10,7 +10,7 @@ pub mod client;
 #[cfg(feature = "server")]
 pub mod server;
 pub type Result<T> = std::result::Result<T, String>;
-pub const PROTOCOL: u32 = 4;
+pub const PROTOCOL: u32 = 5;
 pub const MAX_PIXELS: u64 = 64 * 1024 * 1024;
 pub const MAX_BLOB: usize = 128 * 1024 * 1024;
 mod depth;

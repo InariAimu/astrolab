@@ -6,6 +6,90 @@
 
 标题栏的 MCP 状态和同步状态分别直达「设置 → Agent 访问」和「设置 → 多设备同步」。旁边的开关控制本机 MCP，刷新按钮执行手动同步。「通用」可检查本地数据库与图片，「关于」可查看版本与星表来源。
 
+## 作品库标题与排序
+
+作品库按最近一次拍摄的开始时间从新到旧排列。筛选年份、设备、架台模式、地点或滤镜后，只比较符合条件的观测时段。「按目标」优先显示最近拍摄的目标。「按拍摄日期」在每个观测夜内单独排序，北京时间正午前开始的拍摄归入前一晚。同一作品的多个版本保留原有顺序。
+
+卡片标题显示星表编号和当前语言的天体名称。作品名或版本标签中与标题重复的部分只显示一次，原始名称和搜索内容保持不变。
+
+## 架台模式与日月成品
+
+### 同一台设备切换模式
+
+在「拍摄设备 → 编辑」勾选设备支持的经纬仪和赤道仪模式。两项可同时勾选，也可以都留空。已有设备直接沿用原 `deviceId`。清单中设备可填写 `"supportedMountModes":["altaz","equatorial"]`。
+
+实际使用模式记录在每个时段的 `mountMode`。经纬仪填 `altaz`，赤道仪填 `equatorial`。不确定就省略，图库显示「未记录」。设备能力仅作提示，程序不会根据设备、标题或备注推断历史模式。「作品库」和「观测日志」均可按架台筛选。
+
+补录旧记录时，在「观测日志」按目标、日期和设备找到对应行，点击铅笔，核对起止时间和单帧秒数，只修改「架台模式」并保存。也可点击照片详情中的拍摄记录。不同秒数的同目标深空作品保留各自的作品 ID 和观测时段。无需重导图片、修改设备名称或重写拍摄备注。使用已获写权限的 MCP 时，可从 `list_observations` 取 `observationId`，将其作为 `update_observation` 的 `id`，只传 `"changes":{"mountMode":"equatorial"}`。传 `null` 可清空。
+
+### 只导入一张成品
+
+把下面的 JSON 存为 UTF-8 清单，将 `moon.png` 放在清单旁。图片可以换成 WebP，文件名须相应修改。日月成品只需作品编号、名称、排序、类型和主图。日期可省略，未注明日期的成品依然可以搜索、收藏，在「按拍摄日期」下归入「日期未记录」。没有录像时段时不会生成观测日志行。
+
+```json
+{"works":[{"id":"MoonDemo","name":"月面","order":1,"subjectType":"moon","observedAt":"2026-12-28","main":{"file":"moon.png","kind":"细节"}}]}
+```
+
+- `subjectType` 省略或填 `deepSky` 时沿用[深空清单规则](../GUIDE.md#按清单批量导入)。每张深空图片都必须有 `sky`、`matrix` 和 `solution`，每组必须有正整数 `seconds` 和有效的 `times`。
+- `moon` 表示月球，`sun` 表示太阳。两类作品均不填写固定坐标、解算、网格、补拍点、深空 `seconds`、`frames` 或 `times`。它们不参与固定星图投影、拼接覆盖、静态坐标反查或深空补拍。在「作品库」搜索“月球”“太阳”、图版标签或编号即可查看。地点可省略。
+- 主图的 `kind` 说明图片内容。其他图版各用唯一的 `src`、`label` 和 `file`。每张成品可单独填写 `orientation`（如月北朝上）、`color`（如灰度、矿物色）和 `imagingMethod`（如白光）。只归档 PNG、WebP 的原始字节，按 SHA-256 校验。不填写原视频、视频路径或逐帧文件列表。
+
+### 记录录像参数和图版选帧
+
+有录制资料时，用作品的 `videoSessions` 数组替代单张成品日期 `observedAt`。每条只要求 `recordingId`，由 1 至 128 个英文字母、数字、短横线或下划线组成。下列其余字段未知时省略。
+
+| 位置 | 字段 | 含义 |
+| --- | --- | --- |
+| 录像 | `start`、`end` | UTC 或带偏移量的时间，保留原文与小数秒。只知日期时仅填 `start`，如 `2026-12-21`。填写 `end` 时起止都要有时区。 |
+| 录像 | `durationSeconds`、`frameIntervalUs`、`exposureSeconds` | 标称录像秒数、帧周期微秒、真实单帧曝光秒数，彼此独立。亚秒曝光可填 `0.0035`。 |
+| 录像 | `totalFrames`、`qualifiedFrames` | 素材总帧数和初筛合格帧数。 |
+| 录像 | `format`、`frameSize`、`filter` | 如 `GRBG RAW8`、`[1080,1920]` 及滤镜。成品尺寸取自实际图片。 |
+| 每张图的 `selections[]` | `recordingId`、`globalFrames` | 引用本组录像，记录全局选片数。 |
+| 每张图的 `selections[]` | `regions`、`framesPerRegion`、`unionFrames` | 分区数、每区帧数、各区选片去重后的并集帧数。 |
+| 清单的 `captures[]` | `recordingId`、`deviceId`、`mountMode`、`gain` 等 | 一次录制只关联一条拍摄参数。深空时段仍用 `workId`、`start` 和 `target` 关联。 |
+
+同一录像的无字、署名、矿物色、裁切等版本放入 `variants`，无需复制录像。不同作品也可共用同一 `recordingId`，各组填写完全相同的录像元数据和天体类型，选帧参数写在各自图版上。相同记录重试不会新增时段。编号相同但内容不同会阻止整批写入。
+
+图库排序和观测夜按北京时间计算，只有日期时保留该日。录像时长按原始标称值统计，不按帧周期推算，也不将分区选片数相乘来计算曝光。未知的单帧曝光留空。录像永不增加深空有效曝光。
+
+### 在隔离图库试用
+
+[完整示例清单](examples/mount-solar.json) 包含同一台 S50 的两组赤道仪深空作品、一段经纬仪月球录像和一段未记录模式的太阳录像。解算、滤镜和深空起止时间仅供测试。以下命令在仓库根目录的 PowerShell 7 中执行，使用仓库自带的图标与界面截图作为占位图。也可在新目录中准备与清单文件名对应的六张测试图片。不要将本示例应用到正式图库。
+
+```powershell
+$demo = New-Item -ItemType Directory -Path ("output/demo-" + [guid]::NewGuid())
+Copy-Item -LiteralPath docs/examples/mount-solar.json -Destination $demo.FullName
+foreach ($id in 'ic410','ic434','moon','sun') {
+    Copy-Item -LiteralPath public/zhipu-pixel.png -Destination (Join-Path $demo "$id.png")
+}
+foreach ($id in 'mineral','regions') {
+    Copy-Item -LiteralPath docs/images/sky-atlas.webp -Destination (Join-Path $demo "$id.webp")
+}
+$previous = $env:ASTROLAB_DATA_DIR
+try {
+    $env:ASTROLAB_DATA_DIR = Join-Path $demo 'data'
+    $manifest = Join-Path $demo 'mount-solar.json'
+    $astro = '.\target\release\astro.exe'
+    & $astro import $manifest --dry-run
+    if ($LASTEXITCODE) { throw '预检失败' }
+    & $astro import $manifest --apply
+    if ($LASTEXITCODE) { throw '导入失败' }
+    & $astro verify
+    & $astro import $manifest --dry-run
+} finally {
+    $env:ASTROLAB_DATA_DIR = $previous
+}
+```
+
+预期得到 4 组、6 张成品和 1 台设备。深空为 498 × 10 秒与 76 × 20 秒，共 574 帧、6,500 秒。日月合计 2 段录像、931 秒，已知素材 3,531 帧，太阳总帧数留空。再次预检的 `added`、`updated`、`assets` 均为空。未同步时 `syncKeys` 和 `syncFiles` 仍可能列出待同步项，预检、导入和验证均不自动联网。
+
+### 查询、导出和升级
+
+- `astro.exe stats` 的 `sessions`、`frames`、`seconds` 沿用深空口径。有录像时另返回 `recordings`、`videoSeconds`、`videoFrames`，按录像编号去重，仅相加已知值，全部未知返回 `null`。MCP 的 `list_observations` 可按 `subjectType`、`mountMode` 筛选，模式未知用 `unknown` 查询。录像行的 `workIds` 列出关联组。
+- SQLite 的 `works` 和 `images` 提供 `subject_type`。`observations` 只列深空时段。`capture_details` 按作品列出深空和录像的 `mount_mode`、`mount_name`、设备和拍摄参数。查询去重录像用 `video_sessions`，关联作品用 `video_works`，按图版查看选帧用 `video_selections`。
+- `astro.exe export` 将可再导入的清单写到标准输出。用 UTF-8 保存至与 `assets` 同级的新文件，图片路径相对于清单。导出包含设备、公开地点、拍摄备注和参数，不含私密地点及引用、本机源路径、收藏、作品备注或计划。完整恢复请使用[整库备份](../GUIDE.md#图库恢复和备份)。
+- 升级前停止同步并备份数据库、图片和对应旧程序。首次可写打开会将版本 3 的图库升级到 4，重建视图且保留原记录。自托管需要[按顺序升级至同步协议 5](../sync/README.md#从协议-4-升级)。回滚须恢复成套的旧程序和升级前备份。清单不接受未知字段，私有索引仍只放在顶层 `local`。
+
 ## 经纬度输入
 
 在「拍摄地点」新增或编辑地点，以及在星图的「设置观测地」中临时预演时，纬度和经度都支持十进制度、度分和度分秒。输入 `31.125` 时，下方预览为 `N31°07′30.00″`。输入 `31°07.5′`、`31 07 30` 或 `北纬31度7分30秒` 时，下方预览为 `31.12500000°`。预览的舍入不影响保存精度。

@@ -5,7 +5,7 @@ import {
   Image, ListPlus, MapPin, Moon, Orbit, Pencil, Plus, RotateCcw, Scan, Sun, Timer, Trash2, X,
 } from 'lucide-react';
 import {
-  label, planTitle, queue, sites, suggestions, sum, time, workList,
+  isSolar, label, planTitle, queue, sites, suggestions, sum, time, workList,
   type Library, type PlanEdit, type PlanItem, type Site, type Work,
 } from './data';
 import {
@@ -212,7 +212,7 @@ function Target({ item, db, view }: { item: PlanItem; db: Library; view: (id: st
     <span className="plan-position" title={tr('J2000 · 赤经 / 赤纬') + ' ' + item.ra + '° / ' + item.dec + '°'}>
       {hms(item.ra, true, ' ')} · {hms(item.dec, false, ' ')}
     </span>
-    {work && <button onClick={() => view(work.variants.some(v => v.src === item.src) ? item.src! : work.id)}
+    {work && !isSolar(work) && <button onClick={() => view(work.variants.some(v => v.src === item.src) ? item.src! : work.id)}
       title={tr('查看关联作品') + ' · ' + work.name}>
       <Image />{label(work.id)} · {tr('已拍 {0}', time(sum(work.times)))}
     </button>}

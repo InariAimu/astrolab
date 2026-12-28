@@ -1,6 +1,8 @@
 use super::*;
 use anyhow::{bail, Context};
-use astrolab_sync::{session_id, valid_id, CAPTURE_FIELDS, DEVICE_FIELDS, SITE_FIELDS};
+use astrolab_sync::{
+    session_id, valid_id, video_capture_id, CAPTURE_FIELDS, DEVICE_FIELDS, SITE_FIELDS,
+};
 use std::collections::BTreeMap;
 
 pub fn observation_ids(all: &Entities) -> BTreeMap<String, Vec<String>> {
@@ -13,6 +15,13 @@ pub fn observation_ids(all: &Entities) -> BTreeMap<String, Vec<String>> {
                     .as_array()?
                     .iter()
                     .map(|t| session_id(id, t))
+                    .chain(
+                        w["videoSessions"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|r| r["recordingId"].as_str().map(video_capture_id)),
+                    )
                     .collect(),
             ))
         })
@@ -26,9 +35,14 @@ fn identity(work: &str, t: &Value) -> Value {
 // Only the original S50 snapshot is known to have a single instrument.
 pub fn migrate(tx: &Connection, version: u32) -> Result<()> {
     tx.execute_batch(
-        "DROP VIEW IF EXISTS capture_details; DROP VIEW images; DROP VIEW observations; DROP VIEW patches; DROP VIEW works;
-        ALTER TABLE entities RENAME TO previous_entities;",
+        "DROP VIEW IF EXISTS capture_details; DROP VIEW images; DROP VIEW observations; DROP VIEW patches; DROP VIEW works;",
     )?;
+    if version == 3 {
+        // Only the views change. Leave entity JSON, local settings and sync baselines intact.
+        tx.execute_batch(include_str!("schema.sql"))?;
+        return Ok(());
+    }
+    tx.execute_batch("ALTER TABLE entities RENAME TO previous_entities;")?;
     tx.execute_batch(include_str!("schema.sql"))?;
     tx.execute_batch("INSERT INTO entities SELECT key,body FROM previous_entities; DROP TABLE previous_entities;")?;
     let mut all = entities(tx)?;
@@ -81,6 +95,12 @@ fn new_capture(all: &Entities, id: &str) -> Result<Value> {
         let Some(work) = k.strip_prefix("works/") else {
             continue;
         };
+        for r in w["videoSessions"].as_array().into_iter().flatten() {
+            let recording = r["recordingId"].as_str().context("缺少 recordingId")?;
+            if video_capture_id(recording) == id {
+                return Ok(json!({"id":id,"recordingId":recording}));
+            }
+        }
         if let Some(t) = w["times"]
             .as_array()
             .context("无观测记录")?

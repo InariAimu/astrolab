@@ -1,6 +1,6 @@
 services:
   astrolab-sync:
-    image: astrolab-sync:0.1.0-p4
+    image: astrolab-sync:0.1.0-p5
     container_name: astrolab-sync
     restart: unless-stopped
     init: true

@@ -43,13 +43,11 @@ fn check(id: &str, field: &str, actual: &Value, valid: bool, expected: &str) -> 
 const COUNT: &str = "1..=10000000 的整数";
 const LABEL: &str = "1..=255 字节且不含 HTML 特殊字符或换行";
 
-fn validate_work(w: &Value) -> Result<()> {
-    let work = w["id"].as_str().ok_or("缺少作品 ID")?;
-    for key in ["name", "kind"] {
-        check(work, key, &w[key], label(&w[key]), LABEL)?;
-    }
+mod video;
+pub use video::video_capture_id;
+
+fn validate_deep_sky(work: &str, w: &Value) -> Result<()> {
     check(work, "seconds", &w["seconds"], count(&w["seconds"]), COUNT)?;
-    check(work, "order", &w["order"], w["order"].is_u64(), "非负整数")?;
     let times = w["times"]
         .as_array()
         .filter(|a| !a.is_empty())
@@ -92,6 +90,33 @@ fn validate_work(w: &Value) -> Result<()> {
             &format!("入选帧数 × 单帧秒数 = {seconds}"),
         )?;
     }
+    Ok(())
+}
+
+fn validate_work(w: &Value) -> Result<()> {
+    let work = w["id"].as_str().ok_or("缺少作品 ID")?;
+    for key in ["name", "kind"] {
+        check(work, key, &w[key], label(&w[key]), LABEL)?;
+    }
+    check(work, "order", &w["order"], w["order"].is_u64(), "非负整数")?;
+    let subject = w.get("subjectType").map_or(Some("deepSky"), Value::as_str);
+    let video = match subject {
+        Some("deepSky") => {
+            validate_deep_sky(work, w)?;
+            None
+        }
+        Some("moon" | "sun") => {
+            if !w["times"].as_array().is_some_and(Vec::is_empty) {
+                return Err(format!("作品 {work} 的日月录像只能填写 videoSessions"));
+            }
+            Some(video::recordings(w)?)
+        }
+        _ => {
+            return Err(format!(
+                "作品 {work} subjectType 只能是 deepSky、moon 或 sun"
+            ))
+        }
+    };
     let variants = w["variants"]
         .as_array()
         .ok_or_else(|| format!("版本 {work} variants={}，要求数组", w["variants"]))?;
@@ -141,7 +166,22 @@ fn validate_work(w: &Value) -> Result<()> {
         if i > 0 || v.get("label").is_some() {
             check(id, "label", &v["label"], label(&v["label"]), LABEL)?;
         }
-        if i > 0 || v.get("frames").is_some() {
+        if let Some(records) = &video {
+            video::validate_image(id, v, i == 0, records)?;
+        } else if [
+            "videoSessions",
+            "observedAt",
+            "orientation",
+            "color",
+            "imagingMethod",
+            "selections",
+        ]
+        .iter()
+        .any(|k| v.get(k).is_some())
+        {
+            return Err(format!("版本 {id} 的日月元数据需要 moon 或 sun"));
+        }
+        if video.is_none() && (i > 0 || v.get("frames").is_some()) {
             check(id, "frames", &v["frames"], count(&v["frames"]), COUNT)?;
         }
         if i > 0 && v.get("seconds").is_some() {
@@ -164,7 +204,6 @@ fn validate_work(w: &Value) -> Result<()> {
             byte_count(&v["bytes"]),
             &format!("1..={MAX_BLOB} 字节"),
         )?;
-        check(id, "sky", &v["sky"], pair(&v["sky"]), "两个数值")?;
         let size = &v["size"];
         check(
             id,
@@ -180,6 +219,10 @@ fn validate_work(w: &Value) -> Result<()> {
             size[0].as_u64().unwrap() * size[1].as_u64().unwrap() <= MAX_PIXELS,
             &format!("最多 {MAX_PIXELS} 像素"),
         )?;
+        if video.is_some() {
+            continue;
+        }
+        check(id, "sky", &v["sky"], pair(&v["sky"]), "两个数值")?;
         check(
             id,
             "matrix",
@@ -359,7 +402,12 @@ fn valid_site(v: &Value) -> bool {
         })
 }
 
+fn mount_mode(v: &Value) -> bool {
+    matches!(v.as_str(), Some("altaz" | "equatorial"))
+}
+
 pub const DEVICE_FIELDS: &[&str] = &[
+    "supportedMountModes",
     "name",
     "manufacturer",
     "kind",
@@ -370,10 +418,22 @@ pub const DEVICE_FIELDS: &[&str] = &[
     "active",
 ];
 pub const CAPTURE_FIELDS: &[&str] = &[
-    "deviceId", "siteId", "ambientC", "sensorC", "humidity", "gain", "note",
+    "deviceId",
+    "mountMode",
+    "siteId",
+    "ambientC",
+    "sensorC",
+    "humidity",
+    "gain",
+    "note",
 ];
 fn valid_device(v: &Value) -> bool {
     fields(v, DEVICE_FIELDS)
+        && v.get("supportedMountModes").is_none_or(|m| {
+            m.as_array().is_some_and(|a| {
+                a.len() <= 2 && a.iter().all(mount_mode) && (a.len() < 2 || a[0] != a[1])
+            })
+        })
         && short_text(&v["name"])
         && v["active"].is_boolean()
         && ["manufacturer", "kind", "sensor"]
@@ -385,22 +445,33 @@ fn valid_device(v: &Value) -> bool {
         && optional_text(&v["description"], 3000)
 }
 fn valid_capture(v: &Value) -> bool {
-    let (Some(work), Some(start), Some(target)) = (
-        v["workId"].as_str(),
-        v["start"].as_str(),
-        v["target"].as_str(),
-    ) else {
-        return false;
+    let identity: &[&str] = if let Some(recording) = v.get("recordingId") {
+        let Some(id) = recording.as_str().filter(|id| valid_id(id)) else {
+            return false;
+        };
+        if v["id"] != video_capture_id(id) {
+            return false;
+        }
+        &["id", "recordingId"]
+    } else {
+        let (Some(work), Some(start), Some(target)) = (
+            v["workId"].as_str(),
+            v["start"].as_str(),
+            v["target"].as_str(),
+        ) else {
+            return false;
+        };
+        if !valid_id(work) || v["id"] != capture_id(work, start, target) {
+            return false;
+        }
+        &["id", "workId", "start", "target"]
     };
     v.as_object().is_some_and(|o| {
-        o.keys().all(|k| {
-            matches!(k.as_str(), "id" | "workId" | "start" | "target")
-                || CAPTURE_FIELDS.contains(&k.as_str())
-        })
-    }) && v["id"] == capture_id(work, start, target)
-        && ["deviceId", "siteId"]
-            .iter()
-            .all(|k| v[*k].is_null() || v[*k].as_str().is_some_and(valid_id))
+        o.keys()
+            .all(|k| identity.contains(&k.as_str()) || CAPTURE_FIELDS.contains(&k.as_str()))
+    }) && ["deviceId", "siteId"]
+        .iter()
+        .all(|k| v[*k].is_null() || v[*k].as_str().is_some_and(valid_id))
         && ["ambientC", "sensorC"]
             .iter()
             .all(|k| number(&v[*k], -273.15, 1000.))
@@ -436,7 +507,18 @@ pub fn validate_entity(key: &str, value: &Option<Value>) -> Result<()> {
         "works" => return validate_work(v),
         "devices" => valid_device(v),
         "sites" => valid_site(v),
-        "captures" => valid_capture(v),
+        "captures" => {
+            if let Some(mode) = v.get("mountMode") {
+                check(
+                    id,
+                    "mountMode",
+                    mode,
+                    mount_mode(mode),
+                    "altaz / equatorial 或省略",
+                )?;
+            }
+            valid_capture(v)
+        }
         "marks" => {
             v["favorite"].is_boolean() && v["note"].as_str().is_some_and(|s| s.len() <= 16000)
         }
@@ -465,6 +547,7 @@ pub fn validate_entity(key: &str, value: &Option<Value>) -> Result<()> {
 pub fn validate_graph(items: &Entities) -> Result<()> {
     let mut images = BTreeSet::new();
     let mut sessions = BTreeSet::new();
+    let mut recordings = BTreeMap::new();
     for (k, v) in items {
         validate_entity(k, &Some(v.clone()))?;
         if let Some(work) = k.strip_prefix("works/") {
@@ -472,6 +555,17 @@ pub fn validate_graph(items: &Entities) -> Result<()> {
                 if !sessions.insert(session_id(work, t)) {
                     return Err(format!("同一目标的观测开始时间重复 {work}"));
                 }
+            }
+            for row in v["videoSessions"].as_array().into_iter().flatten() {
+                let id = row["recordingId"].as_str().unwrap();
+                let data = (&v["subjectType"], row);
+                if recordings
+                    .insert(id, data)
+                    .is_some_and(|other| other != data)
+                {
+                    return Err(format!("重复的 recordingId {id} 对应不同录像数据"));
+                }
+                sessions.insert(video_capture_id(id));
             }
             for id in std::iter::once(&v["id"])
                 .chain(v["variants"].as_array().unwrap().iter().map(|x| &x["src"]))

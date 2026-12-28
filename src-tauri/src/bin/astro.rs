@@ -4,6 +4,10 @@ fn main() -> Result<()> {
     let root = astrolab::root()?;
     let command = args.next().unwrap_or_else(|| "stats".into());
     let result = match command.to_str() {
+        Some("export") => {
+            let c = astrolab::db(&root, true)?;
+            astrolab::import::export_manifest(&c)?
+        }
         Some(op @ ("verify" | "stats")) => {
             let c = astrolab::db(&root, true)?;
             if op == "verify" {
@@ -52,7 +56,7 @@ fn main() -> Result<()> {
             }
             result
         }
-        _ => bail!("astro [stats | verify | import <manifest.json> (--dry-run | --apply) | sync [--remember]]"),
+        _ => bail!("astro [stats | verify | export | import <manifest.json> (--dry-run | --apply) | sync [--remember]]"),
     };
     println!("{}", serde_json::to_string_pretty(&result)?);
     if result["issues"].as_array().is_some_and(|v| !v.is_empty()) {

@@ -37,6 +37,69 @@ struct Report {
 
 type Sources = BTreeMap<String, PathBuf>;
 
+// A re-importable public manifest uses only content-addressed image paths.
+// Match the portable snapshot's treatment of private observing sites.
+pub fn export_manifest(c: &Connection) -> Result<Value> {
+    let all = entities(c)?;
+    validate_graph(&all).map_err(anyhow::Error::msg)?;
+    let mut out = json!({"works":[],"devices":[],"sites":[],"captures":[]});
+    for (key, value) in &all {
+        let Some((kind, _)) = key.split_once('/') else {
+            continue;
+        };
+        let mut row = value.clone();
+        match kind {
+            "devices" => {}
+            "sites" if value["private"] == false => {}
+            "captures" => {
+                if value["siteId"]
+                    .as_str()
+                    .is_some_and(|id| all[&format!("sites/{id}")]["private"] != false)
+                {
+                    row.as_object_mut().unwrap().remove("siteId");
+                }
+            }
+            "works" => {
+                let mut main = row;
+                row = json!({});
+                for k in [
+                    "id",
+                    "name",
+                    "order",
+                    "seconds",
+                    "times",
+                    "variants",
+                    "patches",
+                    "targets",
+                    "subjectType",
+                    "observedAt",
+                    "videoSessions",
+                ] {
+                    if let Some(v) = main.as_object_mut().unwrap().remove(k) {
+                        row[k] = v;
+                    }
+                }
+                if let Some(tags) = main.as_object_mut().unwrap().remove("mainTargets") {
+                    main["targets"] = tags;
+                }
+                for image in
+                    std::iter::once(&mut main).chain(row["variants"].as_array_mut().unwrap())
+                {
+                    let im = image.as_object_mut().unwrap();
+                    im.remove("bytes");
+                    im.remove("size");
+                    let file = im.remove("path").context("缺少图片路径")?;
+                    im.insert("file".into(), file);
+                }
+                row["main"] = main;
+            }
+            _ => continue,
+        }
+        out[kind].as_array_mut().unwrap().push(row);
+    }
+    Ok(out)
+}
+
 fn fields(item: &Value, allowed: &[&str]) -> Result<()> {
     for key in item.as_object().context("要求 JSON 对象")?.keys() {
         ensure!(
@@ -58,8 +121,28 @@ fn image(dir: &Path, mut im: Value, sources: &mut Sources) -> Result<Value> {
     fields(
         &im,
         &[
-            "file", "src", "label", "frames", "kind", "seconds", "sky", "matrix", "solution", "n",
-            "rms", "seed", "depth", "grid", "range", "role", "group", "targets",
+            "file",
+            "src",
+            "label",
+            "frames",
+            "kind",
+            "seconds",
+            "sky",
+            "matrix",
+            "solution",
+            "n",
+            "rms",
+            "seed",
+            "depth",
+            "grid",
+            "range",
+            "role",
+            "group",
+            "targets",
+            "orientation",
+            "color",
+            "imagingMethod",
+            "selections",
         ],
     )?;
     let file = im
@@ -99,7 +182,18 @@ fn merge_work(
     fields(
         &entry,
         &[
-            "id", "name", "order", "seconds", "times", "patches", "main", "variants", "targets",
+            "id",
+            "name",
+            "order",
+            "seconds",
+            "times",
+            "patches",
+            "main",
+            "variants",
+            "targets",
+            "subjectType",
+            "videoSessions",
+            "observedAt",
         ],
     )?;
     let id = id_of(&entry, "id")?.to_owned();
@@ -129,10 +223,13 @@ fn merge_work(
             fields(p, &["id", "name", "ra", "dec", "goal", "baseline"])?;
         }
     }
-    for field in ["times", "variants"] {
+    for field in ["times", "videoSessions", "variants"] {
         let Some(rows) = obj.remove(field) else {
             continue;
         };
+        if field == "videoSessions" && work.get(field).is_none() {
+            work[field] = json!([]);
+        }
         let list = work[field].as_array_mut().context("原作品数据异常")?;
         for row in rows
             .as_array()
@@ -152,6 +249,13 @@ fn merge_work(
                 let ident = sync::session_id(&id, row);
                 let found = list.iter().find(|r| sync::session_id(&id, r) == ident);
                 (ident, row.clone(), found)
+            } else if field == "videoSessions" {
+                let id = id_of(row, "recordingId")?;
+                (
+                    id.to_owned(),
+                    row.clone(),
+                    list.iter().find(|r| r["recordingId"] == id),
+                )
             } else {
                 let src = id_of(row, "src")?;
                 let im = image(dir, row.clone(), sources).with_context(|| format!("版本 {src}"))?;
@@ -167,6 +271,13 @@ fn merge_work(
         }
     }
     for (field, value) in obj {
+        if field == "subjectType"
+            && value == "deepSky"
+            && old.is_some()
+            && work.get(field).is_none()
+        {
+            continue; // Explicitly naming the legacy default is still a retry.
+        }
         if old.is_some() && work.get(field) != Some(value) {
             report.conflicts.push(format!("{key}/{field}"));
         } else {
@@ -177,12 +288,15 @@ fn merge_work(
 }
 
 fn capture(mut value: Value) -> Result<(String, Value)> {
-    let work = id_of(&value, "workId")?;
-    let id = sync::capture_id(
-        work,
-        value["start"].as_str().context("缺少 start")?,
-        value["target"].as_str().context("缺少 target")?,
-    );
+    let id = if value.get("recordingId").is_some() {
+        sync::video_capture_id(id_of(&value, "recordingId")?)
+    } else {
+        sync::capture_id(
+            id_of(&value, "workId")?,
+            value["start"].as_str().context("缺少 start")?,
+            value["target"].as_str().context("缺少 target")?,
+        )
+    };
     ensure!(
         value.get("id").is_none_or(|v| v == &id),
         "观测 id 与时段不符"
@@ -208,8 +322,11 @@ fn prepare(
     report: &mut Report,
 ) -> Result<(Entities, Sources)> {
     ensure!(
-        !manifest.works.is_empty() || !manifest.sites.is_empty(),
-        "works 或 sites 至少需要一项"
+        !manifest.works.is_empty()
+            || !manifest.sites.is_empty()
+            || !manifest.devices.is_empty()
+            || !manifest.captures.is_empty(),
+        "清单至少需要一项作品、地点、设备或拍摄记录"
     );
     let mut sources = Sources::new();
     let mut all = before.clone();

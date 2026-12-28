@@ -3,7 +3,7 @@ import { version } from '../package.json';
 import { useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Cloud, Copy, Database, Info, Languages, SlidersHorizontal, Terminal } from 'lucide-react';
-import { Library, persist } from './data';
+import { Library, persist, videoTime } from './data';
 import { SyncSettings, type GallerySync } from './Sync';
 
 const tabs = [
@@ -90,6 +90,8 @@ function Panel({ db, refresh, report, mode, sync }: Props & { sync: GallerySync;
           <code>{db.root}</code>
           <div className="library-stats">
             {[
+              ['录像段数', db.stats.recordings ?? 0], ['已知录像时长', videoTime(db.stats.videoSeconds)],
+              ['已知素材帧数', db.stats.videoFrames ?? '—'], ['深空入选帧数', db.stats.frames],
               ['作品组', db.stats.works], ['图片', db.stats.images],
               ['含网格的作品组', db.stats.gridWorks], ['含网格的图片', db.stats.gridImages],
             ].map(([title, count]) => <div key={title}><small>{tr(String(title))}</small><strong>{count}</strong></div>)}

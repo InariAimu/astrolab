@@ -1,14 +1,14 @@
 import { tr } from './i18n';
 import { useState } from 'react';
 import { Pencil, Plus, Star, Telescope } from 'lucide-react';
-import { devices, sites, displayTag, label, persist, time, type Device, type Observation } from './data';
+import { devices, sites, displayTag, label, persist, time, mountModes, mountName, videoTime, type MountMode, type Device, type Observation } from './data';
 import { Editor, fields, type Props } from './Editor';
 import { CaptureStats } from './CaptureStats';
 import { SiteEditor } from './Sites';
 
 function specs(d: Device) {
   return [d.manufacturer, d.kind === '智能望远镜' ? tr('智能望远镜') : d.kind, d.apertureMm && tr('口径 ') + d.apertureMm + ' mm',
-    d.focalLengthMm && tr('焦距 ') + d.focalLengthMm + ' mm', d.sensor].filter(Boolean).join(' · ');
+    d.focalLengthMm && tr('焦距 ') + d.focalLengthMm + ' mm', d.sensor, ...d.supportedMountModes?.map(mountName) ?? []].filter(Boolean).join(' · ');
 }
 
 function DeviceEditor({ db, refresh, device, close, onCreated }: Props & {
@@ -21,8 +21,9 @@ function DeviceEditor({ db, refresh, device, close, onCreated }: Props & {
       const id = device?.id ?? crypto.randomUUID();
       const values = fields(form, ['name', 'manufacturer', 'kind', 'sensor', 'description'], ['apertureMm', 'focalLengthMm']);
       if (!values.name) throw Error(tr('请填写设备名称'));
+      const modes = form.getAll('supportedMountModes');
       await persist('devices/' + id, {
-        expected: device ?? null, changes: { ...values, active }, makeDefault: active && form.has('default'),
+        expected: device ?? null, changes: { ...values, active, supportedMountModes: modes.length ? modes : null }, makeDefault: active && form.has('default'),
       });
       await refresh();
       if (!device) onCreated?.(id);
@@ -33,6 +34,12 @@ function DeviceEditor({ db, refresh, device, close, onCreated }: Props & {
       <label>{tr('口径（mm）')}<input type="number" min="0.01" max="1000000" step="any" name="apertureMm" defaultValue={device?.apertureMm} /></label>
       <label>{tr('焦距（mm）')}<input type="number" min="0.01" max="1000000" step="any" name="focalLengthMm" defaultValue={device?.focalLengthMm} /></label>
       <label className="wide">{tr('传感器')}<input maxLength={100} name="sensor" defaultValue={device?.sensor} /></label>
+      <div className="bar wide">
+        <small>{tr('支持的架台模式')}</small>
+        {(Object.keys(mountModes) as MountMode[]).map(mode =>
+          <label className="check" key={mode}><input type="checkbox" name="supportedMountModes" value={mode}
+            defaultChecked={device?.supportedMountModes?.includes(mode)} />{mountName(mode)}</label>)}
+      </div>
       <label className="wide">{tr('设备说明')}<textarea maxLength={3000} name="description" defaultValue={device?.description} placeholder={tr('记录配件、改装、使用经验等')} /></label>
       {device && <label className="check"><input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} />{tr('启用设备')}</label>}
       {active && <label className="check"><input type="checkbox" name="default" disabled={!!isDefault}
@@ -83,7 +90,7 @@ export function Equipment({ db, refresh, rows, report, viewLog }: Props & {
 }
 
 export function CaptureEditor({ db, refresh, row, close }: Props & { row: Observation; close: () => void }) {
-  const { t, w, capture } = row;
+  const { t, w, capture, video, start, end } = row;
   const places = sites(db);
   const [addSite, setAddSite] = useState(false);
   const [siteId, setSiteId] = useState(capture ? capture.siteId ?? '' :
@@ -95,14 +102,18 @@ export function CaptureEditor({ db, refresh, row, close }: Props & { row: Observ
   const selected = list.find((d) => d.id === id);
   return <>
     <Editor title={tr('拍摄参数')} close={close} save={async (form) => {
-      const changes = fields(form, ['deviceId', 'siteId', 'note'], ['ambientC', 'sensorC', 'humidity', 'gain']);
+      const changes = fields(form, ['deviceId', 'siteId', 'note', 'mountMode'], ['ambientC', 'sensorC', 'humidity', 'gain']);
+      // Changing only the mount must preserve any whitespace in an existing note.
+      if (capture?.note != null && form.get('note') === capture.note.replace(/\r\n?/g, '\n')) delete changes.note;
       await persist('captures/' + row.id, { expected: capture ?? null, changes });
       await refresh();
     }}>
       <div className="capture-context wide">
-        <strong>{label(displayTag(db, t[6]))} · {w.name}</strong>
-        <p>{t[0].replace('T', ' ')} – {t[1].slice(0,10) === t[0].slice(0,10) ? t[1].slice(11) : t[1].replace('T',' ')}　{tr('北京时间')}</p>
-        <p>{t[4]}　{tr('{0} 帧', t[2])} × {w.seconds} {tr('s　有效曝光')} {time(t[5])}</p>
+        <strong>{label(displayTag(db, row.target))} · {w.name}</strong>
+        <p>{start ? start.replace('T', ' ') : tr('日期未记录')}
+          {end && ' – ' + (end.slice(0,10) === start.slice(0,10) ? end.slice(11) : end.replace('T',' '))}　{start.length > 10 && tr('北京时间')}</p>
+        {t ? <p>{t[4]}　{tr('{0} 帧', t[2])} × {w.seconds} {tr('s　有效曝光')} {time(t[5])}</p>
+          : <p>{video.recordingId} · {tr('录像 {0}', videoTime(video.durationSeconds))} · {tr('同一录像的图版共享拍摄参数')}</p>}
       </div>
       <div className="wide">
         <div className="bar">
@@ -119,6 +130,13 @@ export function CaptureEditor({ db, refresh, row, close }: Props & { row: Observ
         {selected && specs(selected) && <p>{specs(selected)}</p>}
         {selected?.description && <p className="equipment-note">{selected.description}</p>}
       </div>
+      <label className="wide">{tr('架台模式')}
+        <select name="mountMode" defaultValue={capture?.mountMode ?? ''}>
+          <option value="">{tr('未记录')}</option>
+          <option value="altaz">{mountName('altaz')}</option>
+          <option value="equatorial">{mountName('equatorial')}</option>
+        </select>
+      </label>
       <div className="bar wide">
         <label className="device-choice">{tr('地点')}
           <select name="siteId" value={siteId} onChange={e => setSiteId(e.target.value)}>
